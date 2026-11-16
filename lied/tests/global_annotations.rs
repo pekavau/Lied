@@ -536,8 +536,8 @@ async fn a_stale_or_missing_if_match_is_a_412() {
             send(&ctx.app, req_with_if_match(method, &url, &tok, None, body)).await;
         assert_eq!(
             status,
-            axum::http::StatusCode::PRECONDITION_FAILED,
-            "{method} missing"
+            axum::http::StatusCode::PRECONDITION_REQUIRED,
+            "{method} missing (#126: 428)"
         );
     }
     let (_, got, _) = send(&ctx.app, req("GET", &url, &tok, None)).await;

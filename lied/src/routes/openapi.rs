@@ -131,11 +131,18 @@ pub enum Conflict409 {
     Conflict(ProblemDetails),
 }
 
-/// `412 Precondition Failed` — `If-Match` header missing or stale.
+/// The `If-Match` gate of a guarded write ([`crate::listing::require_if_match`]):
+/// `412 Precondition Failed` when the header names a stale or malformed
+/// version, `428 Precondition Required` when it is missing (#126).
 #[derive(utoipa::IntoResponses)]
-pub enum Precondition412 {
-    #[response(status = 412, description = "ETag precondition failed")]
+pub enum PreconditionErrors {
+    #[response(
+        status = 412,
+        description = "`If-Match` does not name the current version (stale or malformed)"
+    )]
     PreconditionFailed(ProblemDetails),
+    #[response(status = 428, description = "`If-Match` header missing")]
+    PreconditionRequired(ProblemDetails),
 }
 
 /// `413 Payload Too Large` — upload exceeds `LIED_MAX_UPLOAD_BYTES`.

@@ -25,11 +25,11 @@ use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::membership::{self, Role};
 use crate::domain::{organization, user};
 use crate::error::AppError;
-use crate::listing::{self, etag_response, etag_response_status, if_match_header};
+use crate::listing::{self, etag_response, etag_response_status};
 use crate::pagination::Page;
 use crate::routes::json::ApiJson;
 use crate::routes::openapi::{
-    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, Precondition412,
+    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
 use crate::routes::patch::reject_blank;
@@ -342,7 +342,7 @@ async fn get_org(
         Forbidden403,
         NotFound404,
         Validation400,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_org(
@@ -364,8 +364,7 @@ async fn update_org(
 
     let current = org_by_id(&state, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("name", body.name.as_deref())?;
     let name = body.name.filter(|name| *name != current.name);
@@ -469,7 +468,7 @@ pub(crate) async fn audit_settings_change(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_org(
@@ -483,11 +482,7 @@ async fn delete_org(
 
     let current = org_by_id(&state, id).await?;
 
-    let if_match = headers
-        .get(axum::http::header::IF_MATCH)
-        .and_then(|v| v.to_str().ok());
-    listing::check_if_match(if_match, current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !organization::delete(&state.db, id, Some(listing::version_of(current.updated_at))).await? {
         return Err(listing::stale_or_gone(org_by_id(&state, id)).await);
@@ -746,7 +741,7 @@ async fn get_user(
         Forbidden403,
         NotFound404,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_user(
@@ -760,11 +755,7 @@ async fn delete_user(
 
     let current = user_by_id(&state, id).await?;
 
-    let if_match = headers
-        .get(axum::http::header::IF_MATCH)
-        .and_then(|v| v.to_str().ok());
-    listing::check_if_match(if_match, current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     let deleted = user::delete(&state.db, id, Some(listing::version_of(current.updated_at))).await.map_err(|err| {
         if let sqlx::Error::Database(ref db_err) = err {
@@ -1126,7 +1117,7 @@ async fn get_member(
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_member(
@@ -1141,8 +1132,7 @@ async fn update_member(
 
     let current = find_member_scoped(&state, org_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     let role = match body.role.as_deref() {
         Some(role) => parse_role_or_validation_error(role)?,
@@ -1251,7 +1241,7 @@ async fn update_member(
         Forbidden403,
         NotFound404,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_member(
@@ -1265,11 +1255,7 @@ async fn delete_member(
 
     let current = find_member_scoped(&state, org_id, id).await?;
 
-    let if_match = headers
-        .get(axum::http::header::IF_MATCH)
-        .and_then(|v| v.to_str().ok());
-    listing::check_if_match(if_match, current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !membership::delete(&state.db, id, Some(listing::version_of(current.updated_at)))
         .await

@@ -23,11 +23,11 @@ use crate::domain::membership::Role;
 use crate::domain::{arrangement, tag, voice, work};
 use crate::error::AppError;
 use crate::listing;
-use crate::listing::{etag_response, etag_response_status, if_match_header};
+use crate::listing::{etag_response, etag_response_status};
 use crate::pagination::Page;
 use crate::routes::json::ApiJson;
 use crate::routes::openapi::{
-    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, Precondition412,
+    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
 use crate::routes::patch::{changed_fields, present_or_null, reject_blank};
@@ -291,7 +291,7 @@ async fn get_work(
         Forbidden403,
         NotFound404,
         Validation400,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_work(
@@ -310,8 +310,7 @@ async fn update_work(
         return Err(AppError::Forbidden);
     }
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("title", body.title.as_deref())?;
     let title = body.title.unwrap_or_else(|| current.title.clone());
@@ -374,7 +373,7 @@ async fn update_work(
         Forbidden403,
         NotFound404,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_work(
@@ -392,8 +391,7 @@ async fn delete_work(
         return Err(AppError::Forbidden);
     }
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     let deleted = work::delete(&state.db, id, Some(listing::version_of(current.updated_at)))
         .await
@@ -932,7 +930,7 @@ async fn get_arrangement(
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_arrangement(
@@ -947,8 +945,7 @@ async fn update_arrangement(
 
     let current = find_arrangement_scoped(&state, org_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     let title = body.title.unwrap_or_else(|| current.title.clone());
     let status = body.status.unwrap_or_else(|| current.status.clone());
@@ -1067,7 +1064,7 @@ async fn update_arrangement(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_arrangement(
@@ -1081,8 +1078,7 @@ async fn delete_arrangement(
 
     let current = find_arrangement_scoped(&state, org_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !arrangement::soft_delete(&state.db, id, Some(listing::version_of(current.updated_at)))
         .await?
@@ -1549,7 +1545,7 @@ async fn get_voice(
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_voice(
@@ -1564,8 +1560,7 @@ async fn update_voice(
 
     let current = find_voice_scoped(&state, org_id, arrangement_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("name", body.name.as_deref())?;
     let name = body.name.unwrap_or_else(|| current.name.clone());
@@ -1644,7 +1639,7 @@ async fn update_voice(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_voice(
@@ -1658,8 +1653,7 @@ async fn delete_voice(
 
     let current = find_voice_scoped(&state, org_id, arrangement_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !voice::soft_delete(&state.db, id, Some(listing::version_of(current.updated_at))).await? {
         return Err(
@@ -2022,7 +2016,7 @@ async fn get_tag(
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_tag(
@@ -2037,8 +2031,7 @@ async fn update_tag(
 
     let current = find_tag_scoped(&state, org_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("name", body.name.as_deref())?;
     let name = body.name.unwrap_or_else(|| current.name.clone());
@@ -2100,7 +2093,7 @@ async fn update_tag(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_tag(
@@ -2114,8 +2107,7 @@ async fn delete_tag(
 
     let current = find_tag_scoped(&state, org_id, id).await?;
 
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !tag::soft_delete(&state.db, id, Some(listing::version_of(current.updated_at))).await? {
         return Err(listing::stale_or_gone(find_tag_scoped(&state, org_id, id)).await);

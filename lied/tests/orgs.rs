@@ -627,8 +627,13 @@ async fn list_filters_decode_like_the_other_query_parameters() {
     let token = mint_token(&state, admin.id);
 
     for (uri, field) in [
-        ("/v1/orgs?filter[is_system_admin]", "filter"),
-        ("/v1/orgs?filter%5Bbogus%5D&limit=5", "filter"),
+        // #126: an undeclared filter is refused before the handler, naming
+        // the key itself.
+        (
+            "/v1/orgs?filter[is_system_admin]",
+            "filter[is_system_admin]",
+        ),
+        ("/v1/orgs?filter%5Bbogus%5D&limit=5", "filter[bogus]"),
         ("/v1/orgs?filter[name]=a&filter%5Bname%5D=b", "filter[name]"),
     ] {
         let request = bearer_request("GET", uri, &token)
@@ -719,7 +724,7 @@ async fn patch_org_with_stale_if_match_returns_412() {
 }
 
 #[tokio::test]
-async fn patch_org_without_if_match_returns_412() {
+async fn patch_org_without_if_match_returns_428() {
     let db = TestDb::create_and_migrate().await;
     let admin = bootstrap_admin(&db.pool, "admin", "correct horse battery staple").await;
     let org = create_org(&db.pool, "No If-Match Org").await;
@@ -734,7 +739,7 @@ async fn patch_org_without_if_match_returns_412() {
     let response = app.oneshot(request).await.expect("request should run");
     assert_eq!(
         response.status(),
-        axum::http::StatusCode::PRECONDITION_FAILED
+        axum::http::StatusCode::PRECONDITION_REQUIRED
     );
 }
 

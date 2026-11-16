@@ -14,8 +14,14 @@
 //!   requirement, or explicitly declares none; only `ANONYMOUS_OPERATIONS`
 //!   may admit a caller with no credentials.
 //! - **Error model.** Every *authenticated* operation carries the
-//!   `CommonErrors` triple (401/429/500); every `PATCH` carries `412`; every
-//!   `4xx`/`5xx` response body is the shared RFC 7807 `ProblemDetails` schema.
+//!   `CommonErrors` triple (401/429/500); every `If-Match`-guarded operation
+//!   (every `PATCH`, and the guarded DELETEs) declares the required header,
+//!   `412` and `428`; every `4xx`/`5xx` response body is the shared RFC 7807
+//!   `ProblemDetails` schema.
+//! - **Strict input.** Every paginated list takes `sort`; every JSON request
+//!   body refuses unknown fields. (That the query string refuses undeclared
+//!   parameters is checked against the served router in
+//!   `tests/query_contract.rs`.)
 //! - **Casing.** Every component-schema property name is `camelCase`
 //!   (no snake_case leaking to the wire).
 //!
@@ -392,28 +398,128 @@ fn authenticated_operations_declare_common_errors() {
     );
 }
 
-/// Every `PATCH` is an `If-Match`-guarded metadata update, so it must
-/// document `412 Precondition Failed`. (DELETE/PUT 412 coverage is not asserted
-/// here because detach/undelete DELETEs are deliberately un-guarded, which
-/// needs a per-endpoint classification this structural test does not
-/// make.)
+/// The `If-Match` gate is documented as one unit (#126). An operation is
+/// *guarded* when it declares an `If-Match` header parameter; then:
+///
+/// - the header is `required` (PATCH/PUT/DELETE MUST send it);
+/// - it declares both `412` (stale or malformed) and `428` (missing);
+/// - and conversely, only a guarded operation declares `412` or `428`.
+///
+/// Every `PATCH` is guarded. Which DELETEs are is per endpoint (a tag
+/// detach, a file delete and an app-password revoke are deliberately not:
+/// see their handlers), so DELETE is held to the rule above, not to "always".
 #[test]
-fn patch_operations_declare_precondition_412() {
+fn if_match_guards_declare_the_header_and_412_and_428() {
     let api = build_openapi();
 
     let mut violations = Vec::new();
     for (path, item) in &api.paths.paths {
-        if let Some(op) = &item.patch {
-            let has_412 = op.responses.responses.keys().any(|c| c == "412");
-            if !has_412 {
-                violations.push(format!("PATCH {path}"));
+        for (method, op) in path_item_ops(item) {
+            let if_match = op.parameters.iter().flatten().find(|p| {
+                matches!(p.parameter_in, utoipa::openapi::path::ParameterIn::Header)
+                    && p.name.eq_ignore_ascii_case("If-Match")
+            });
+            let codes = &op.responses.responses;
+            let has = |code: &str| codes.keys().any(|c| c == code);
+            match if_match {
+                Some(param) => {
+                    if !matches!(param.required, utoipa::openapi::Required::True) {
+                        violations.push(format!("{method} {path}: If-Match is not required"));
+                    }
+                    if !has("412") || !has("428") {
+                        violations.push(format!(
+                            "{method} {path}: guarded, but not both 412 and 428"
+                        ));
+                    }
+                }
+                None => {
+                    if method == "PATCH" {
+                        violations.push(format!("PATCH {path}: no If-Match header parameter"));
+                    }
+                    if has("412") || has("428") {
+                        violations.push(format!(
+                            "{method} {path}: declares 412/428 but no If-Match header parameter"
+                        ));
+                    }
+                }
             }
         }
     }
 
     assert!(
         violations.is_empty(),
-        "PATCH operations missing a 412 Precondition Failed response:\n{}",
+        "If-Match convention violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Every paginated list (it takes `limit`) also takes `sort` (#126): a list
+/// without an order the client can choose is a list the musician client
+/// cannot present the way it needs.
+#[test]
+fn every_paginated_list_takes_a_sort() {
+    let api = build_openapi();
+    let mut violations = Vec::new();
+    for (path, item) in &api.paths.paths {
+        let Some(op) = &item.get else { continue };
+        let names: Vec<&str> = op
+            .parameters
+            .iter()
+            .flatten()
+            .filter(|p| matches!(p.parameter_in, utoipa::openapi::path::ParameterIn::Query))
+            .map(|p| p.name.as_str())
+            .collect();
+        if names.contains(&"limit") && !names.contains(&"sort") {
+            violations.push(format!("GET {path}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "paginated lists without a `sort` parameter:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Every JSON request body refuses unknown fields (`deny_unknown_fields`),
+/// which the spec shows as `additionalProperties: false` (#126): a typo in a
+/// body is a 400, never silently dropped — the same rule the query string
+/// follows (`tests/query_contract.rs`).
+#[test]
+fn every_json_request_body_refuses_unknown_fields() {
+    let json = build_openapi_json();
+    let schemas = &json["components"]["schemas"];
+    let mut violations = Vec::new();
+    let mut checked = 0;
+    for (path, item) in json["paths"].as_object().expect("paths object") {
+        for (method, op) in item.as_object().expect("path item object") {
+            let Some(schema) = op["requestBody"]["content"]["application/json"].get("schema")
+            else {
+                continue;
+            };
+            // An optional body is `oneOf: [null, $ref]`; check each object.
+            let variants: Vec<&Value> = match schema["oneOf"].as_array() {
+                Some(variants) => variants.iter().filter(|v| v["type"] != "null").collect(),
+                None => vec![schema],
+            };
+            for variant in variants {
+                let resolved = match variant["$ref"].as_str() {
+                    Some(reference) => {
+                        let name = reference.rsplit('/').next().unwrap_or_default();
+                        &schemas[name]
+                    }
+                    None => variant,
+                };
+                checked += 1;
+                if resolved["additionalProperties"] != Value::Bool(false) {
+                    violations.push(format!("{} {path}", method.to_uppercase()));
+                }
+            }
+        }
+    }
+    assert!(checked > 20, "only {checked} JSON request bodies found");
+    assert!(
+        violations.is_empty(),
+        "JSON request bodies that accept unknown fields:\n{}",
         violations.join("\n")
     );
 }
@@ -650,8 +756,8 @@ fn every_path_parameter_is_a_uuid() {
 #[test]
 fn sort_and_filter_docs_match_the_allowlists() {
     use lied::domain::{
-        access, arrangement, collection, global_annotation, membership, organization, tag, user,
-        voice, work,
+        access, arrangement, collection, file, global_annotation, instrument, membership,
+        organization, part_assignment, tag, user, voice, work,
     };
     type Sort = &'static [(&'static str, &'static str)];
     type Filter = &'static [&'static str];
@@ -716,6 +822,30 @@ fn sort_and_filter_docs_match_the_allowlists() {
             membership::SORT_ALLOWLIST,
             membership::FILTER_ALLOWLIST,
             membership::DEFAULT_SORT,
+        ),
+        (
+            "/v1/instruments",
+            instrument::SORT_ALLOWLIST,
+            instrument::FILTER_ALLOWLIST,
+            instrument::DEFAULT_SORT,
+        ),
+        (
+            "/v1/orgs/{orgId}/arrangements/{arrangementId}/files",
+            file::SORT_ALLOWLIST,
+            file::FILTER_ALLOWLIST,
+            file::DEFAULT_SORT,
+        ),
+        (
+            "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files",
+            file::SORT_ALLOWLIST,
+            file::FILTER_ALLOWLIST,
+            file::DEFAULT_SORT,
+        ),
+        (
+            "/v1/orgs/{orgId}/collections/{collectionId}/items/{itemId}/assignments",
+            part_assignment::SORT_ALLOWLIST,
+            part_assignment::FILTER_ALLOWLIST,
+            part_assignment::DEFAULT_SORT,
         ),
     ];
 

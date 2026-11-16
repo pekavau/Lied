@@ -27,12 +27,12 @@ use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::global_annotation::{self, GlobalAnnotation, GlobalAnnotationError, WriteError};
 use crate::domain::membership::Role;
 use crate::error::AppError;
-use crate::listing::{self, etag_response, etag_response_status, if_match_header};
+use crate::listing::{self, etag_response, etag_response_status};
 use crate::pagination::Page;
 use crate::routes::arrangements::find_arrangement_scoped;
 use crate::routes::json::ApiJson;
 use crate::routes::openapi::{
-    CommonErrors, Forbidden403, JsonBodyErrors, NotFound404, Precondition412, Validation400,
+    CommonErrors, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors, Validation400,
 };
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
@@ -70,15 +70,13 @@ fn write_error(err: WriteError) -> AppError {
     }
 }
 
-/// The version `If-Match` names, if it names the current one. A missing,
-/// unparseable or stale header is a 412 (docs/design.md: PATCH/DELETE MUST send
-/// `If-Match`). The write re-checks the same version atomically, so this early
-/// answer is a courtesy, not the guarantee.
+/// The version `If-Match` names, if it names the current one: a missing
+/// header is a 428, an unparseable or stale one a 412
+/// ([`listing::require_if_match`]). The write re-checks the same version
+/// atomically, so this early answer is a courtesy, not the guarantee.
 fn expected_version(headers: &HeaderMap, current: &GlobalAnnotation) -> Result<i64, AppError> {
-    match listing::parse_if_match(if_match_header(headers)) {
-        Some(version) if version == current.updated_at.timestamp_millis() => Ok(version),
-        _ => Err(AppError::PreconditionFailed),
-    }
+    listing::require_if_match(headers, current.updated_at)?;
+    Ok(listing::version_of(current.updated_at))
 }
 
 fn ctx(auth: &BearerOrSession, org_id: Uuid, request_id: Uuid) -> AuditContext {
@@ -332,7 +330,7 @@ struct UpdateAnnotationRequest {
         Forbidden403,
         NotFound404,
         Validation400,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_annotation(
@@ -420,7 +418,7 @@ async fn update_annotation(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_annotation(

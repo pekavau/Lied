@@ -32,17 +32,17 @@ use crate::domain::access::ReadScope;
 use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::{collection_item, part_assignment};
 use crate::error::AppError;
-use crate::listing::{self, etag_response, etag_response_status, if_match_header};
+use crate::listing::{self, etag_response, etag_response_status};
 use crate::pagination::Page;
 use crate::routes::json::ApiJson;
 use crate::routes::openapi::{
-    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, Precondition412,
+    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
 use crate::routes::patch::present_or_null;
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
-use crate::routes::params::{ApiPath as Path, ApiQuery as Query};
+use crate::routes::params::{ApiListQuery, ApiPath as Path};
 use crate::state::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -113,8 +113,29 @@ async fn find_assignment_scoped(
 
 // ── list ─────────────────────────────────────────────────────────────────────
 
+/// `GET …/assignments` control parameters; the `filter[…]` pairs come
+/// alongside ([`ApiListQuery`]).
+#[derive(Deserialize)]
+struct AssignmentListQuery {
+    limit: Option<u32>,
+    offset: Option<u32>,
+    sort: Option<String>,
+}
+
+/// A UUID-valued filter: absent or empty is none, anything else must parse.
+fn uuid_filter(filters: &[(String, String)], field: &str) -> Result<Option<Uuid>, AppError> {
+    match filters.iter().find(|(f, _)| f == field) {
+        None => Ok(None),
+        Some((_, value)) if value.is_empty() => Ok(None),
+        Some((_, value)) => Uuid::parse_str(value)
+            .map(Some)
+            .map_err(|_| AppError::field(&format!("filter[{field}]"), "must be a UUID")),
+    }
+}
+
 /// List a collection item's part assignments (staff: everyone's; any other
-/// reader of the item: their own only).
+/// reader of the item: their own only, and `filter[userId]` naming anyone
+/// else is 403).
 #[utoipa::path(
     get,
     path = "/orgs/{orgId}/collections/{collectionId}/items/{itemId}/assignments",
@@ -126,6 +147,10 @@ async fn find_assignment_scoped(
         ("itemId"       = Uuid,        Path,  description = "Collection item ID"),
         ("limit"        = Option<u32>, Query, description = "Page size (default 50, max 200)"),
         ("offset"       = Option<u32>, Query, description = "Page offset"),
+        ("sort"         = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending)."),
+        ("filter[userId]"  = Option<Uuid>, Query, description = "Only this player's assignments"),
+        ("filter[voiceId]" = Option<Uuid>, Query, description = "Only assignments on this voice"),
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
@@ -141,7 +166,10 @@ async fn list_assignments(
     auth: BearerOrSession,
     State(state): State<AppState>,
     Path((org_id, collection_id, item_id)): Path<(Uuid, Uuid, Uuid)>,
-    Query(params): Query<crate::pagination::PageParams>,
+    ApiListQuery {
+        params: q,
+        filters: raw_filters,
+    }: ApiListQuery<AssignmentListQuery>,
 ) -> Result<Json<Page<part_assignment::PartAssignment>>, AppError> {
     // Staff read the whole distribution plan; anyone else (an open-archive
     // musician included: the archive is not the plan) only their own
@@ -149,17 +177,43 @@ async fn list_assignments(
     let scope =
         require_collection_item_reader_v1(&state, &auth, org_id, collection_id, item_id).await?;
     find_item_scoped(&state, org_id, collection_id, item_id).await?;
-    let only_user = (scope != ReadScope::Staff).then_some(auth.user.id);
 
-    let (limit, offset) =
-        params.resolve(state.config.default_page_size, state.config.max_page_size);
+    let (limit, offset) = crate::pagination::PageParams {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .resolve(state.config.default_page_size, state.config.max_page_size);
+    let (sort_column, sort_direction) = listing::resolve_sort(
+        q.sort.as_deref(),
+        part_assignment::SORT_ALLOWLIST,
+        part_assignment::DEFAULT_SORT,
+    )
+    .map_err(AppError::Validation)?;
+    let filters = listing::resolve_filters(&raw_filters, part_assignment::FILTER_ALLOWLIST)
+        .map_err(AppError::Validation)?;
+    let mut filter = part_assignment::ItemAssignmentFilter {
+        user_id: uuid_filter(&filters, "userId")?,
+        voice_id: uuid_filter(&filters, "voiceId")?,
+    };
+    if scope != ReadScope::Staff {
+        // Only their own: `filter[userId]` may name the caller (a no-op) but
+        // naming anyone else asks for what this reader may not see, which is
+        // 403 like every other out-of-scope read (#123), not an empty page
+        // that would read as "that player has no part here".
+        match filter.user_id {
+            Some(user) if user != auth.user.id => return Err(AppError::Forbidden),
+            _ => filter.user_id = Some(auth.user.id),
+        }
+    }
 
     let (items, total) = part_assignment::list_for_item(
         &state.db,
         item_id,
+        filter,
+        sort_column,
+        sort_direction,
         i64::from(limit),
         i64::from(offset),
-        only_user,
     )
     .await?;
 
@@ -349,7 +403,7 @@ struct UpdateAssignmentRequest {
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_assignment(
@@ -363,8 +417,7 @@ async fn update_assignment(
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current =
         find_assignment_scoped(&state, org_id, collection_id, item_id, assignment_id).await?;
-    crate::listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     let notified_at = part_assignment::StampChange::from(body.notified_at);
     let acknowledged_at = part_assignment::StampChange::from(body.acknowledged_at);
@@ -444,7 +497,7 @@ async fn update_assignment(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_assignment(
@@ -457,8 +510,7 @@ async fn delete_assignment(
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current =
         find_assignment_scoped(&state, org_id, collection_id, item_id, assignment_id).await?;
-    crate::listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !part_assignment::delete(
         &state.db,

@@ -575,9 +575,9 @@ async fn if_match_is_enforced_on_collection_update() {
     let url = format!("{base}/{coll}");
     let patch_body = serde_json::json!({ "name": "Spring Renamed", "type": "program" });
 
-    // Missing If-Match → 412.
+    // Missing If-Match → 428 (#126).
     let (missing, _) = send(&ctx.app, req("PATCH", &url, &tok, Some(patch_body.clone()))).await;
-    assert_eq!(missing, axum::http::StatusCode::PRECONDITION_FAILED);
+    assert_eq!(missing, axum::http::StatusCode::PRECONDITION_REQUIRED);
 
     // Stale If-Match → 412.
     let stale = axum::http::Request::builder()
@@ -1937,8 +1937,8 @@ async fn sections_on_the_wire_follow_the_conventions() {
     .await;
     assert_eq!(
         status,
-        StatusCode::PRECONDITION_FAILED,
-        "If-Match is required"
+        StatusCode::PRECONDITION_REQUIRED,
+        "If-Match is required (428, #126)"
     );
     let (status, _, renamed) = send_with_etag(
         &ctx.app,
@@ -2048,7 +2048,7 @@ async fn sections_on_the_wire_follow_the_conventions() {
     // DELETE needs the ETag too; then the polka has no section.
     let (_, etag, _) = send_with_etag(&ctx.app, req("GET", &section_url, &tok, None)).await;
     let (status, _) = send(&ctx.app, req("DELETE", &section_url, &tok, None)).await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
     let (status, _) = send(
         &ctx.app,
         req_if_match("DELETE", &section_url, &tok, &etag.unwrap(), None),

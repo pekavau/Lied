@@ -25,11 +25,11 @@ use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::{collection, collection_item, coverage};
 use crate::error::AppError;
 use crate::listing::{self};
-use crate::listing::{etag_response, etag_response_status, if_match_header};
+use crate::listing::{etag_response, etag_response_status};
 use crate::pagination::Page;
 use crate::routes::json::{ApiJson, OptionalApiJson};
 use crate::routes::openapi::{
-    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, Precondition412,
+    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
 use crate::routes::patch::reject_blank;
@@ -421,7 +421,7 @@ async fn get_collection(
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_collection(
@@ -435,8 +435,7 @@ async fn update_collection(
     require_collection_editor_v1(&state, &auth, org_id).await?;
 
     let current = find_collection_scoped(&state, org_id, id).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("name", body.name.as_deref())?;
     if body
@@ -526,7 +525,7 @@ async fn update_collection(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_collection(
@@ -539,8 +538,7 @@ async fn delete_collection(
     require_collection_editor_v1(&state, &auth, org_id).await?;
 
     let current = find_collection_scoped(&state, org_id, id).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !collection::soft_delete(&state.db, id, Some(listing::version_of(current.updated_at)))
         .await?
@@ -891,7 +889,7 @@ struct UpdateItemRequest {
         NotFound404,
         Validation400,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_item(
@@ -904,8 +902,7 @@ async fn update_item(
 ) -> Result<axum::response::Response, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current = find_item_scoped(&state, org_id, collection_id, item_id, false).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
     if body.position.is_none() && body.label.is_none() {
         let updated_at = current.updated_at;
         return Ok(etag_response(current, updated_at));
@@ -982,7 +979,7 @@ async fn update_item(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_item(
@@ -994,8 +991,7 @@ async fn delete_item(
 ) -> Result<StatusCode, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current = find_item_scoped(&state, org_id, collection_id, item_id, false).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !collection_item::remove(
         &state.db,

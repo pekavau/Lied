@@ -20,11 +20,11 @@ use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::collection_item;
 use crate::domain::collection_section::{self, CollectionSection, SectionChanges, SectionError};
 use crate::error::AppError;
-use crate::listing::{self, etag_response, etag_response_status, if_match_header};
+use crate::listing::{self, etag_response, etag_response_status};
 use crate::routes::collections::{find_collection_scoped, item_error_to_app_error};
 use crate::routes::json::ApiJson;
 use crate::routes::openapi::{
-    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, Precondition412,
+    CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
 use crate::routes::patch::reject_blank;
@@ -250,7 +250,7 @@ struct UpdateSectionRequest {
         Forbidden403,
         NotFound404,
         Conflict409,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn update_section(
@@ -263,8 +263,7 @@ async fn update_section(
 ) -> Result<axum::response::Response, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current = find_section_scoped(&state, org_id, collection_id, section_id).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
     reject_blank("name", body.name.as_deref())?;
 
     let Some(updated) = collection_section::update(
@@ -336,7 +335,7 @@ async fn update_section(
         Validation400,
         Forbidden403,
         NotFound404,
-        Precondition412,
+        PreconditionErrors,
     )
 )]
 async fn delete_section(
@@ -348,8 +347,7 @@ async fn delete_section(
 ) -> Result<StatusCode, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     let current = find_section_scoped(&state, org_id, collection_id, section_id).await?;
-    listing::check_if_match(if_match_header(&headers), current.updated_at)
-        .map_err(|_| AppError::PreconditionFailed)?;
+    listing::require_if_match(&headers, current.updated_at)?;
 
     if !collection_section::delete(
         &state.db,

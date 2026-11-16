@@ -316,6 +316,24 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `displayName` (default, ascending), `key`, `family`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter[family]",
+            "in": "query",
+            "description": "Filter by family: `brass`, `woodwind`, `strings`, `percussion`, `keyboard`, `voice`, `other`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1197,7 +1215,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -1333,7 +1361,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1354,6 +1382,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -2084,7 +2122,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -2240,7 +2288,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2261,6 +2309,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -2890,7 +2948,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -3046,7 +3114,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3067,6 +3135,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -3154,6 +3232,24 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending), `name`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter[format]",
+            "in": "query",
+            "description": "Filter by format: `lilypond`, `musicxml`, `pdf`, `image`",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -5030,7 +5126,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -5196,7 +5302,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5217,6 +5323,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -5314,6 +5430,24 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending), `name`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter[format]",
+            "in": "query",
+            "description": "Filter by format: `lilypond`, `musicxml`, `pdf`, `image`",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -6807,7 +6941,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -6964,7 +7108,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6985,6 +7129,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -7923,7 +8077,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -8090,7 +8254,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8111,6 +8275,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -8208,6 +8382,35 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter[userId]",
+            "in": "query",
+            "description": "Only this player's assignments",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "filter[voiceId]",
+            "in": "query",
+            "description": "Only assignments on this voice",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -8786,7 +8989,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -8962,7 +9175,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8983,6 +9196,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -10358,7 +10581,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -10524,7 +10757,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10545,6 +10778,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -11269,7 +11512,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -11425,7 +11678,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11446,6 +11699,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -12023,7 +12286,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -12179,7 +12452,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12200,6 +12473,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -12969,7 +13252,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -13491,7 +13784,17 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -13627,7 +13930,7 @@
             }
           },
           "412": {
-            "description": "ETag precondition failed",
+            "description": "`If-Match` does not name the current version (stale or malformed)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13648,6 +13951,16 @@
           },
           "415": {
             "description": "Request body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` header missing",
             "content": {
               "application/json": {
                 "schema": {
