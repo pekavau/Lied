@@ -28,7 +28,7 @@ use crate::routes::openapi::{
 };
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
-use crate::routes::params::{ApiPath as Path, ApiQuery as Query};
+use crate::routes::params::{ApiListQuery, ApiPath as Path};
 use crate::state::AppState;
 
 // ── API version ─────────────────────────────────────────────────────────────
@@ -56,6 +56,15 @@ async fn version() -> Json<VersionInfo> {
 
 // ── Instruments ─────────────────────────────────────────────────────────────
 
+/// `GET /v1/instruments` control parameters; `filter[family]` comes
+/// alongside ([`ApiListQuery`]).
+#[derive(Deserialize)]
+struct InstrumentListQuery {
+    limit: Option<u32>,
+    offset: Option<u32>,
+    sort: Option<String>,
+}
+
 /// List the instance-wide instrument controlled vocabulary, ordered by display name.
 #[utoipa::path(
     get,
@@ -65,6 +74,10 @@ async fn version() -> Json<VersionInfo> {
     params(
         ("limit"  = Option<u32>, Query, description = "Page size (default 50, max 200)"),
         ("offset" = Option<u32>, Query, description = "Page offset"),
+        ("sort"   = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `displayName` (default, ascending), `key`, `family`."),
+        ("filter[family]" = Option<String>, Query,
+            description = "Filter by family: `brass`, `woodwind`, `strings`, `percussion`, `keyboard`, `voice`, `other`"),
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
@@ -77,12 +90,45 @@ async fn version() -> Json<VersionInfo> {
 async fn list_instruments(
     _auth: BearerOrSession,
     State(state): State<AppState>,
-    Query(params): Query<PageParams>,
+    ApiListQuery {
+        params: q,
+        filters: raw_filters,
+    }: ApiListQuery<InstrumentListQuery>,
 ) -> Result<Json<Page<instrument::Instrument>>, AppError> {
-    let (limit, offset) =
-        params.resolve(state.config.default_page_size, state.config.max_page_size);
+    let (limit, offset) = PageParams {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .resolve(state.config.default_page_size, state.config.max_page_size);
+    let (sort_column, sort_direction) = crate::listing::resolve_sort(
+        q.sort.as_deref(),
+        instrument::SORT_ALLOWLIST,
+        instrument::DEFAULT_SORT,
+    )
+    .map_err(AppError::Validation)?;
+    let filters = crate::listing::resolve_filters(&raw_filters, instrument::FILTER_ALLOWLIST)
+        .map_err(AppError::Validation)?;
+    let family = match filters.iter().find(|(field, _)| field == "family") {
+        None => None,
+        Some((_, value)) if value.is_empty() => None,
+        Some((_, value)) if instrument::FAMILIES.contains(&value.as_str()) => Some(value.as_str()),
+        Some(_) => {
+            return Err(AppError::field(
+                "filter[family]",
+                &format!("must be one of: {}", instrument::FAMILIES.join(", ")),
+            ))
+        }
+    };
 
-    let (items, total) = instrument::list(&state.db, i64::from(limit), i64::from(offset)).await?;
+    let (items, total) = instrument::list_sorted(
+        &state.db,
+        i64::from(limit),
+        i64::from(offset),
+        sort_column,
+        sort_direction,
+        family,
+    )
+    .await?;
 
     Ok(Json(Page {
         items,

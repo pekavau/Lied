@@ -1634,6 +1634,31 @@ async fn a_restricted_musician_reads_only_the_collections_assignments_and_tags_o
     let (_, mine) = get_json(&ctx, &on_radetzky, &anna).await;
     assert_eq!(total(&mine), 1, "{mine}");
     assert_eq!(mine["items"][0]["userId"], anna_id.to_string());
+    // #126's `filter[userId]` cannot widen that: naming herself is a no-op,
+    // naming anyone else is 403 like any out-of-scope read; the voice filter
+    // narrows within her own.
+    let (status, own) = get_json(
+        &ctx,
+        &format!("{on_radetzky}?filter[userId]={anna_id}"),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, 200, "{own}");
+    assert_eq!(total(&own), 1, "{own}");
+    let (status, other) = get_json(
+        &ctx,
+        &format!("{on_radetzky}?filter[userId]={bert_id}"),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, 403, "{other}");
+    let (_, on_oboe) = get_json(
+        &ctx,
+        &format!("{on_radetzky}?filter[voiceId]={oboe}"),
+        &anna,
+    )
+    .await;
+    assert_eq!(total(&on_oboe), 0, "bert's oboe stays hidden: {on_oboe}");
     let (_, tag_page) = get_json(&ctx, &tags, &anna).await;
     assert_eq!(total(&tag_page), 1, "{tag_page}");
     assert_eq!(tag_page["items"][0]["id"], marsch.to_string());
@@ -1687,6 +1712,17 @@ async fn a_restricted_musician_reads_only_the_collections_assignments_and_tags_o
     assert_eq!(staff_items.as_array().unwrap().len(), 2, "{staff_items}");
     let (_, plan) = get_json(&ctx, &on_radetzky, &arch).await;
     assert_eq!(total(&plan), 3, "{plan}");
+    let (_, berts_only) = get_json(
+        &ctx,
+        &format!("{on_radetzky}?filter[userId]={bert_id}"),
+        &arch,
+    )
+    .await;
+    assert_eq!(
+        total(&berts_only),
+        1,
+        "staff filter by anyone: {berts_only}"
+    );
     let (_, staff_tags) = get_json(&ctx, &tags, &arch).await;
     assert_eq!(total(&staff_tags), 2, "{staff_tags}");
     for uri in &closed {
@@ -1802,4 +1838,68 @@ async fn a_non_member_system_admin_reads_and_writes_as_owner() {
     let assignments = format!("{colls}/{collection}/items/{item}/assignments");
     let (status, page) = get_json(&ctx, &assignments, &admin).await;
     assert_eq!((status, total(&page)), (200, 1), "{page}");
+}
+
+/// #126: the file lists sort (`createdAt`, default newest first; `name`) and
+/// filter by `format`. Before, `?filter[format]=pdf` and `?sort=…` were
+/// silently ignored and the unfiltered list came back.
+#[tokio::test]
+async fn file_lists_sort_and_filter_by_format() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Symphony").await;
+    let voice_id = seed_voice(&ctx.state, arr_id, "Flute").await;
+
+    for base in [
+        format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files"),
+        format!("/v1/orgs/{org_id}/arrangements/{arr_id}/voices/{voice_id}/files"),
+    ] {
+        for (filename, mime) in [
+            ("beta.pdf", "application/pdf"),
+            ("alpha.musicxml", "application/vnd.recordare.musicxml+xml"),
+            ("gamma.pdf", "application/pdf"),
+        ] {
+            let up = ctx
+                .app
+                .clone()
+                .oneshot(multipart_upload(&base, &token, filename, mime, PDF))
+                .await
+                .unwrap();
+            assert_eq!(up.status(), axum::http::StatusCode::CREATED, "{filename}");
+        }
+        let names = |page: &serde_json::Value| -> Vec<String> {
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let (status, page) = get_json(&ctx, &base, &token).await;
+        assert_eq!(status, 200);
+        assert_eq!(names(&page), ["gamma", "alpha", "beta"], "newest first");
+
+        let (_, page) = get_json(&ctx, &format!("{base}?sort=name"), &token).await;
+        assert_eq!(names(&page), ["alpha", "beta", "gamma"]);
+        let (_, page) = get_json(&ctx, &format!("{base}?sort=createdAt:asc"), &token).await;
+        assert_eq!(names(&page), ["beta", "alpha", "gamma"]);
+
+        let (_, page) = get_json(
+            &ctx,
+            &format!("{base}?filter%5Bformat%5D=pdf&sort=name:desc"),
+            &token,
+        )
+        .await;
+        assert_eq!(names(&page), ["gamma", "beta"]);
+        assert_eq!(total(&page), 2);
+        let (_, page) = get_json(&ctx, &format!("{base}?filter[format]="), &token).await;
+        assert_eq!(total(&page), 3, "an empty filter is no filter");
+
+        let (status, page) = get_json(&ctx, &format!("{base}?filter[format]=mp3"), &token).await;
+        assert_eq!(status, 400, "{page}");
+        assert!(page["errors"].get("filter[format]").is_some(), "{page}");
+        let (status, _) = get_json(&ctx, &format!("{base}?sort=size"), &token).await;
+        assert_eq!(status, 400);
+    }
 }

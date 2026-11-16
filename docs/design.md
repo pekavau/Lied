@@ -375,20 +375,45 @@ where fields are wire names (`sort=createdAt:desc`, `filter[status]=active`).
 - A filter that does not parse is a 400, never silently dropped — dropping it
   would look like "nothing was excluded" while returning the unfiltered list.
   The same filter given twice is a 400 too, as a repeated `limit` is.
+- **Every paginated list sorts** (#126): files sort by `createdAt` and `name`
+  and filter by `format`; instruments sort by `displayName`, `key`, `family`
+  and filter by `family`; an item's assignments sort by `createdAt` and
+  filter by `userId` and `voiceId`. A filter on a closed set (`format`,
+  `family`) refuses a value outside it.
+- **A query parameter the operation does not declare is a 400** naming it
+  (#126), on every `/v1` operation — a typo (`?limt=1`), a filter the list
+  does not offer, a `sort` on a list without one, any parameter on an
+  operation that takes none. Before #126, lists without an allowlist ignored
+  them, so `?filter[family]=brass` returned every instrument. The declared
+  set is the operation's parameters in the OpenAPI document itself: the
+  middleware `routes::query_contract` reads them from the served spec, so
+  the published contract and the accepted parameters cannot drift.
 - Arrangements add free-text search and facets: see *Archive search*.
 
 **Why:** the allowlist keeps sorting and filtering from becoming
 arbitrary-column SQL; the brackets keep filter names apart from the control
-parameters (`sort`, `limit`, `offset`, `q`).
+parameters (`sort`, `limit`, `offset`, `q`). Refusing what is not declared,
+rather than ignoring it, is the query-string half of "every body refuses
+unknown fields": a silently ignored parameter looks like a result.
 
 **Enforced by:** `sort_and_filter_docs_match_the_allowlists` checks each list
-operation's documented `sort` and `filter[…]` against its allowlist.
+operation's documented `sort` and `filter[…]` against its allowlist;
+`every_paginated_list_takes_a_sort` (`tests/openapi.rs`) that every list
+with `limit` takes `sort`; `every_operation_refuses_query_parameters_it_does_not_declare`
+(`tests/query_contract.rs`) probes every operation of the served router with
+undeclared keys.
 
 #### Optimistic concurrency
 
 Every mutable entity's **ETag is its `updated_at`** in epoch milliseconds.
 `GET` returns `ETag: "<ms>"`; `PATCH`, `PUT` and `DELETE` must send it back
-in `If-Match`; a stale one is **`412 Precondition Failed`**.
+in `If-Match`; a stale one is **`412 Precondition Failed`**, and so is one
+that is not an ETag of this entity at all (malformed, or `*`). A **missing**
+`If-Match` is **`428 Precondition Required`** (RFC 6585; #126), with its own
+type `https://lied/errors/precondition-required`, so a client can tell "send
+the ETag" apart from "your copy is stale". The 428 comes where the 412 would:
+after authorization and the entity lookup, so it reveals nothing a 403 or
+404 would not.
 
 - Applies to every entity carrying `updated_at`: Arrangement, Voice,
   Collection, CollectionItem, GlobalAnnotation, Work, Tag, Organization, User,
@@ -412,7 +437,9 @@ catches concurrent edits, so a separate `version` column would be redundant.
 `floor(extract(epoch FROM updated_at) * 1000)::bigint = $version` to its
 `WHERE` (a cascade takes `SELECT … FOR UPDATE` at that version first), as the
 "Guarded writes" docs in `lied/src/domain/mod.rs` require;
-`patch_operations_declare_precondition_412` (every `PATCH` documents its 412); `concurrent_writes_with_one_etag_let_exactly_one_through`
+`if_match_guards_declare_the_header_and_412_and_428` (every `PATCH`, and
+every guarded DELETE, declares the required `If-Match` header with 412 and
+428; nothing else declares them); `concurrent_writes_with_one_etag_let_exactly_one_through`
 fires several writes holding one ETag and expects exactly one to land.
 
 #### PATCH is a partial update
@@ -467,6 +494,9 @@ How a malformed request is answered:
 | Body that is not valid JSON | 400 `bad-request` |
 | Valid JSON of the wrong shape: a missing, unknown or wrong-typed field | 400 `validation-failed`, naming the field |
 | Malformed path or query parameter | 400 `validation-failed`, naming it (`orgId`, the query key) |
+| Query parameter the operation does not declare | 400 `validation-failed`, naming it (#126) |
+| Guarded write without `If-Match` | 428 `precondition-required` (#126) |
+| `If-Match` that is stale or malformed | 412 `precondition-failed` |
 
 A malformed path id is deliberately **400, not 404**: the request is
 malformed, nothing was addressed. **Every body refuses unknown fields**,

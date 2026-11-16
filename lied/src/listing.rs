@@ -176,6 +176,28 @@ pub fn check_if_match(header_value: Option<&str>, updated_at: DateTime<Utc>) -> 
     }
 }
 
+/// The `/v1` `If-Match` gate for a guarded write against an entity last
+/// written at `updated_at` (docs/design.md: PATCH/PUT/DELETE MUST send
+/// `If-Match`):
+///
+/// - no `If-Match` header at all: `428 Precondition Required` (RFC 6585), so
+///   a client can tell "send the ETag" apart from a stale copy (#126);
+/// - a header that is not this entity's current ETag — stale, malformed, or
+///   `*`: `412 Precondition Failed`.
+///
+/// The domain write re-checks the version atomically (#64); this is the
+/// early answer.
+pub fn require_if_match(
+    headers: &axum::http::HeaderMap,
+    updated_at: DateTime<Utc>,
+) -> Result<(), crate::error::AppError> {
+    if !headers.contains_key(axum::http::header::IF_MATCH) {
+        return Err(crate::error::AppError::PreconditionRequired);
+    }
+    check_if_match(if_match_header(headers), updated_at)
+        .map_err(|()| crate::error::AppError::PreconditionFailed)
+}
+
 /// The version a guarded domain write takes for `updated_at` — the number in
 /// its ETag. Pass the version of the row the `If-Match` check was made
 /// against, so the write itself re-checks it (issue #64).

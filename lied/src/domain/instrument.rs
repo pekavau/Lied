@@ -24,8 +24,96 @@ pub struct Instrument {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Sort allowlist for `GET /v1/instruments` (#126): wire name → SQL column.
+pub const SORT_ALLOWLIST: &[(&str, &str)] = &[
+    ("displayName", "display_name"),
+    ("key", "key"),
+    ("family", "family"),
+];
+
+/// The sort the list uses when the request names none. The OpenAPI
+/// description must name it; `sort_and_filter_docs_match_the_allowlists`
+/// checks that it does.
+pub const DEFAULT_SORT: (&str, crate::listing::SortDirection) =
+    ("display_name", crate::listing::SortDirection::Asc);
+
+/// Filter allowlist: `family` is one of [`FAMILIES`].
+pub const FILTER_ALLOWLIST: &[&str] = &["family"];
+
+/// The values of `instrument.family` (its CHECK constraint,
+/// `0003_instrument.sql`).
+pub const FAMILIES: &[&str] = &[
+    "brass",
+    "woodwind",
+    "strings",
+    "percussion",
+    "keyboard",
+    "voice",
+    "other",
+];
+
+/// One page of instruments in the allowlisted order `sort_column` (from
+/// [`SORT_ALLOWLIST`], via `listing::resolve_sort`; `id` breaks ties),
+/// optionally of one `family`, plus the total.
+pub async fn list_sorted(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+    sort_column: &str,
+    sort_direction: crate::listing::SortDirection,
+    family: Option<&str>,
+) -> Result<(Vec<Instrument>, i64), sqlx::Error> {
+    use sqlx::Row as _;
+    let direction = sort_direction.as_sql();
+    // Runtime `sqlx::query`: the ORDER BY column comes from the allowlist only.
+    let query = format!(
+        r#"
+        SELECT id, key, display_name, aliases, family, transposition,
+               created_at, updated_at, count(*) OVER() AS total
+        FROM instrument
+        WHERE ($3::text IS NULL OR family = $3)
+        ORDER BY {sort_column} {direction}, id ASC
+        LIMIT $1 OFFSET $2
+        "#
+    );
+    let rows = sqlx::query(&query)
+        .bind(limit)
+        .bind(offset)
+        .bind(family)
+        .fetch_all(pool)
+        .await?;
+    let total = match rows.first() {
+        Some(row) => row.try_get::<i64, _>("total")?,
+        None => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM instrument WHERE ($1::text IS NULL OR family = $1)",
+            )
+            .bind(family)
+            .fetch_one(pool)
+            .await?
+        }
+    };
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            Ok(Instrument {
+                id: row.try_get("id")?,
+                key: row.try_get("key")?,
+                display_name: row.try_get("display_name")?,
+                aliases: row.try_get("aliases")?,
+                family: row.try_get("family")?,
+                transposition: row.try_get("transposition")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok((items, total))
+}
+
 /// Fetch one page of instruments plus the total live row count, for the
-/// `{ items, total, limit, offset }` envelope.
+/// `{ items, total, limit, offset }` envelope (the console's pickers; `/v1`
+/// uses [`list_sorted`]).
 ///
 /// Ordered by `(display_name, id)` — `display_name` alone is not unique, so a
 /// stable tiebreaker is required, otherwise offset pagination could skip or

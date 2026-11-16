@@ -31,8 +31,18 @@ pub enum AppError {
     #[error("resource not found")]
     NotFound,
 
+    /// An `If-Match` header that names a version other than the current
+    /// one, or that does not parse as an ETag at all: the client's copy is
+    /// stale (412).
     #[error("precondition failed")]
     PreconditionFailed,
+
+    /// A guarded write sent without any `If-Match` header (428, RFC 6585):
+    /// the request must be conditional, and nothing about the entity's state
+    /// is implied. Its own type URI, so a client can tell "send the ETag"
+    /// apart from "your copy is stale" (#126).
+    #[error("precondition required: send the entity's ETag in If-Match")]
+    PreconditionRequired,
 
     #[error("validation failed")]
     Validation(garde::Report),
@@ -122,6 +132,7 @@ impl AppError {
         match self {
             AppError::NotFound => StatusCode::NOT_FOUND,
             AppError::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
+            AppError::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
             AppError::Validation(_) => StatusCode::BAD_REQUEST,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -141,6 +152,7 @@ impl AppError {
         match self {
             AppError::NotFound => "https://lied/errors/not-found",
             AppError::PreconditionFailed => "https://lied/errors/precondition-failed",
+            AppError::PreconditionRequired => "https://lied/errors/precondition-required",
             AppError::Validation(_) => "https://lied/errors/validation-failed",
             AppError::BadRequest(_) => "https://lied/errors/bad-request",
             AppError::Database(_) => "https://lied/errors/internal",
@@ -160,6 +172,7 @@ impl AppError {
         match self {
             AppError::NotFound => "Not Found",
             AppError::PreconditionFailed => "Precondition Failed",
+            AppError::PreconditionRequired => "Precondition Required",
             AppError::Validation(_) => "Validation Failed",
             AppError::BadRequest(_) => "Bad Request",
             AppError::Database(_) => "Internal Server Error",

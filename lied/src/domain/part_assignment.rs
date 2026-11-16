@@ -182,52 +182,95 @@ pub async fn list_for_item_voice(
     .await
 }
 
-/// One page of a collection item's assignments, newest first.
+/// Sort allowlist for an item's assignment list (#126): wire name → SQL
+/// column.
+pub const SORT_ALLOWLIST: &[(&str, &str)] = &[("createdAt", "created_at")];
+
+/// The sort the list uses when the request names none: newest first. The
+/// OpenAPI description must name it; `sort_and_filter_docs_match_the_allowlists`
+/// checks that it does.
+pub const DEFAULT_SORT: (&str, crate::listing::SortDirection) =
+    ("created_at", crate::listing::SortDirection::Desc);
+
+/// Filter allowlist: one player (`userId`), one part (`voiceId`).
+pub const FILTER_ALLOWLIST: &[&str] = &["userId", "voiceId"];
+
+/// Which of an item's assignments a list keeps; `None` keeps any.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ItemAssignmentFilter {
+    pub user_id: Option<Uuid>,
+    pub voice_id: Option<Uuid>,
+}
+
+/// One page of a collection item's assignments in the allowlisted order
+/// `sort_column` (from [`SORT_ALLOWLIST`], via `listing::resolve_sort`; `id`
+/// breaks ties), narrowed by `filter`, plus the total, which counts within
+/// that set.
 ///
-/// `only_user`: `Some(user)` keeps only that user's own assignments (anyone
-/// but staff reads only their own, #123); `None` lists everyone's. The total
-/// counts within that set.
+/// The read scope is the caller's to apply through `filter.user_id`: anyone
+/// but staff reads only their own assignments (#123), so the `/v1` handler
+/// pins it to the caller.
 pub async fn list_for_item(
     pool: &PgPool,
     collection_item_id: Uuid,
+    filter: ItemAssignmentFilter,
+    sort_column: &str,
+    sort_direction: crate::listing::SortDirection,
     limit: i64,
     offset: i64,
-    only_user: Option<Uuid>,
 ) -> Result<(Vec<PartAssignment>, i64), sqlx::Error> {
-    let rows = sqlx::query_as!(
-        PartAssignment,
+    use sqlx::Row as _;
+    let direction = sort_direction.as_sql();
+    const WHERE: &str = "collection_item_id = $1
+          AND ($2::uuid IS NULL OR user_id = $2)
+          AND ($3::uuid IS NULL OR voice_id = $3)";
+    // Runtime `sqlx::query`: the ORDER BY column comes from the allowlist only.
+    let query = format!(
         r#"
         SELECT
-            id, collection_item_id, user_id, voice_id,
-            notified_at as "notified_at: DateTime<Utc>",
-            acknowledged_at as "acknowledged_at: DateTime<Utc>",
-            created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>",
-            created_by
+            id, collection_item_id, user_id, voice_id, notified_at, acknowledged_at,
+            created_at, updated_at, created_by
         FROM part_assignment
-        WHERE collection_item_id = $1
-          AND ($4::uuid IS NULL OR user_id = $4)
-        ORDER BY created_at DESC, id ASC
-        LIMIT $2 OFFSET $3
-        "#,
-        collection_item_id,
-        limit,
-        offset,
-        only_user,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let total = sqlx::query_scalar!(
-        r#"SELECT count(*) as "count!" FROM part_assignment
-           WHERE collection_item_id = $1 AND ($2::uuid IS NULL OR user_id = $2)"#,
-        collection_item_id,
-        only_user,
-    )
+        WHERE {WHERE}
+        ORDER BY {sort_column} {direction}, id ASC
+        LIMIT $4 OFFSET $5
+        "#
+    );
+    let rows = sqlx::query(&query)
+        .bind(collection_item_id)
+        .bind(filter.user_id)
+        .bind(filter.voice_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool)
+        .await?;
+    let total = sqlx::query_scalar::<_, i64>(&format!(
+        "SELECT count(*) FROM part_assignment WHERE {WHERE}"
+    ))
+    .bind(collection_item_id)
+    .bind(filter.user_id)
+    .bind(filter.voice_id)
     .fetch_one(pool)
     .await?;
 
-    Ok((rows, total))
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            Ok(PartAssignment {
+                id: row.try_get("id")?,
+                collection_item_id: row.try_get("collection_item_id")?,
+                user_id: row.try_get("user_id")?,
+                voice_id: row.try_get("voice_id")?,
+                notified_at: row.try_get("notified_at")?,
+                acknowledged_at: row.try_get("acknowledged_at")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    Ok((items, total))
 }
 
 /// What an update does to one distribution timestamp.

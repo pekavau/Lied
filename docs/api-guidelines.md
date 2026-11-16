@@ -36,7 +36,15 @@ one `routes!(…)`; the module's router is merged into `v1::api_router`.
   `description`, written for the API consumer.
 - **Parameters.** Path parameters are named as on the wire (`orgId`) and typed
   `Uuid` (`every_path_parameter_is_a_uuid`). Mutations guarded by `If-Match`
-  declare it as a `Header` parameter.
+  declare it as a required `Header` parameter.
+- **Query parameters are the contract.** Declare every query parameter the
+  handler reads, `filter[…]` keys included, each as its own `Query`
+  parameter. The `routes::query_contract` middleware refuses any key an
+  operation does not declare with a 400 (#126), so an undeclared parameter
+  the handler reads is refused too, and its tests fail
+  (`every_operation_refuses_query_parameters_it_does_not_declare`). A
+  paginated list (`limit`) also takes `sort` (`every_paginated_list_takes_a_sort`),
+  with an allowlist and a documented default.
 - **Security.** Authenticated operations declare
   `security(("bearer" = []), ("session" = []))`. An operation that also
   admits anonymous callers says so with an empty `()` entry (or `security()`
@@ -64,7 +72,7 @@ one `routes!(…)`; the module's router is merged into `v1::api_router`.
   | `Forbidden403` | 403 | a role or ownership check |
   | `NotFound404` | 404 | an addressed entity or parent that may be absent |
   | `Conflict409` | 409 | a unique constraint or business invariant |
-  | `Precondition412` | 412 | an `If-Match`-guarded write (required on every `PATCH`: `patch_operations_declare_precondition_412`) |
+  | `PreconditionErrors` | 412, 428 | an `If-Match`-guarded write: 412 stale or malformed, 428 missing (every `PATCH`, and every guarded DELETE: `if_match_guards_declare_the_header_and_412_and_428`) |
   | `Range416` | 416 | a `Range`-honouring download |
 
   Every error body is `ProblemDetails`
@@ -91,8 +99,10 @@ Helpers in `lied/src/listing.rs`:
 
 - `etag_response` / `etag_response_status` — a JSON response carrying the
   entity's `ETag`.
-- `if_match_header` + `check_if_match` — the read-time `If-Match` check; map
-  its error to `AppError::PreconditionFailed`.
+- `require_if_match(&headers, current.updated_at)?` — the read-time
+  `If-Match` check: `428` when the header is missing, `412` when it is
+  stale or malformed (#126). (`check_if_match` is the bare comparison the
+  console's hidden-field forms use.)
 - `version_of` — the version to hand the domain write.
 - `stale_or_gone` — when the guarded write matches no row, re-read the entity
   to answer `412` (it is still there) or `404` (it is gone).

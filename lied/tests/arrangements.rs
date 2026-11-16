@@ -12,7 +12,8 @@
 //!   - ILIKE `?q=` search matches on `Arrangement.title` and (via the Work
 //!     join) `Work.composer`.
 //!   - Work edit blocked for a non-creator non-admin (403).
-//!   - Optimistic concurrency: stale/missing `If-Match` -> 412.
+//!   - Optimistic concurrency: a stale or malformed `If-Match` -> 412, a
+//!     missing one -> 428 (#126).
 //!   - Every write produces an audit-log row.
 //!
 //! Follows the exact fixture/test-app pattern established in `tests/orgs.rs`.
@@ -490,7 +491,7 @@ async fn search_matches_on_composer_via_the_work_join() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn update_with_stale_or_missing_if_match_returns_412() {
+async fn a_missing_if_match_is_428_and_a_stale_or_malformed_one_412() {
     let db = TestDb::create_and_migrate().await;
     let (app, state) = build_test_app(db.pool.clone()).await;
     let (org_id, token) =
@@ -499,43 +500,54 @@ async fn update_with_stale_or_missing_if_match_returns_412() {
     let created = create_arrangement_json(&app, &token, org_id, "Carmen Suite").await;
     let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let uri = format!("/v1/orgs/{org_id}/arrangements/{id}");
+    let body =
+        || axum::body::Body::from(serde_json::json!({ "title": "Carmen Suite No. 2" }).to_string());
 
-    // Missing If-Match -> 412.
-    let request = bearer_request("PATCH", &uri, &token)
-        .body(axum::body::Body::from(
-            serde_json::json!({ "title": "Carmen Suite No. 2" }).to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(
-        response.status(),
-        axum::http::StatusCode::PRECONDITION_FAILED
-    );
+    // #126: a missing If-Match is 428 Precondition Required, with its own
+    // type, on PATCH and DELETE alike; nothing is written.
+    for method in ["PATCH", "DELETE"] {
+        let response = app
+            .clone()
+            .oneshot(bearer_request(method, &uri, &token).body(body()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::PRECONDITION_REQUIRED,
+            "{method} without If-Match"
+        );
+        let json = body_json(response).await;
+        assert_eq!(json["type"], "https://lied/errors/precondition-required");
+    }
 
-    // Stale If-Match -> 412.
-    let request = bearer_request("PATCH", &uri, &token)
-        .header(axum::http::header::IF_MATCH, "\"1\"")
-        .body(axum::body::Body::from(
-            serde_json::json!({ "title": "Carmen Suite No. 2" }).to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(
-        response.status(),
-        axum::http::StatusCode::PRECONDITION_FAILED
-    );
+    // Stale, malformed or `*` -> 412 Precondition Failed.
+    for if_match in ["\"1\"", "not-an-etag", "*"] {
+        for method in ["PATCH", "DELETE"] {
+            let request = bearer_request(method, &uri, &token)
+                .header(axum::http::header::IF_MATCH, if_match)
+                .body(body())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::PRECONDITION_FAILED,
+                "{method} with If-Match {if_match}"
+            );
+            let json = body_json(response).await;
+            assert_eq!(json["type"], "https://lied/errors/precondition-failed");
+        }
+    }
 
-    // Correct If-Match -> 200.
+    // Correct If-Match -> 200; none of the refused requests wrote.
     let current = arrangement::find_by_id(&db.pool, id)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(current.title, "Carmen Suite");
     let etag = lied::listing::etag_for(current.updated_at);
     let request = bearer_request("PATCH", &uri, &token)
         .header(axum::http::header::IF_MATCH, etag)
-        .body(axum::body::Body::from(
-            serde_json::json!({ "title": "Carmen Suite No. 2" }).to_string(),
-        ))
+        .body(body())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::OK);
@@ -2229,4 +2241,72 @@ async fn a_voice_carries_several_instruments_primary_first() {
         serde_json::json!(three),
         "a refused PATCH leaves the list alone"
     );
+}
+
+/// #126: `GET /v1/instruments` filters by `family` and sorts. Before,
+/// `?filter[family]=brass` was silently ignored and all instruments came
+/// back.
+#[tokio::test]
+async fn instruments_filter_by_family_and_sort() {
+    let db = TestDb::create_and_migrate().await;
+    let (app, state) = build_test_app(db.pool.clone()).await;
+    let user = create_plain_user(&db.pool, "reader").await;
+    let token = mint_token(&state, user.id);
+    let get = |uri: String| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    bearer_request("GET", &uri, &token)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, body_json(response).await)
+        }
+    };
+
+    let (status, all) = get("/v1/instruments?limit=200".into()).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let (status, brass) = get("/v1/instruments?limit=200&filter%5Bfamily%5D=brass".into()).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let brass_items = brass["items"].as_array().unwrap();
+    assert!(!brass_items.is_empty());
+    assert!(
+        brass_items.iter().all(|i| i["family"] == "brass"),
+        "{brass}"
+    );
+    assert_eq!(brass["total"].as_u64().unwrap(), brass_items.len() as u64);
+    assert!(brass["total"].as_u64() < all["total"].as_u64());
+
+    let keys = |page: &serde_json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // Compare against the server's own ascending order (its collation, not
+    // Rust's byte order, decides where `-` sorts).
+    let (_, asc) = get("/v1/instruments?limit=200&filter[family]=brass&sort=key".into()).await;
+    let (_, desc) =
+        get("/v1/instruments?limit=200&filter[family]=brass&sort=key:desc".into()).await;
+    let mut reversed = keys(&asc);
+    reversed.reverse();
+    assert_eq!(keys(&desc), reversed);
+    let mut sorted = keys(&asc);
+    sorted.sort();
+    let mut brass_keys = keys(&brass);
+    brass_keys.sort();
+    assert_eq!(sorted, brass_keys, "the same instruments, reordered");
+
+    let (status, body) = get("/v1/instruments?filter[family]=kazoo".into()).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["errors"].get("filter[family]").is_some(), "{body}");
+    let (status, _) = get("/v1/instruments?sort=transposition".into()).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 }

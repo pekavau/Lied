@@ -28,6 +28,7 @@ pub mod orgs;
 pub(crate) mod params;
 pub mod part_assignments;
 pub(crate) mod patch;
+pub mod query_contract;
 pub mod v1;
 pub mod webdav;
 
@@ -165,6 +166,15 @@ pub fn build_router(state: AppState) -> Router {
     let (v1_router, api) = OpenApiRouter::with_openapi(openapi::ApiDoc::openapi())
         .nest("/v1", v1::router(state.clone()))
         .split_for_parts();
+
+    // Every `/v1` request may carry only the query parameters its operation
+    // declares in this same document (#126); see `query_contract`. A
+    // `Router::layer` runs after routing, so the matched route is known.
+    let contract = std::sync::Arc::new(query_contract::QueryContract::from_openapi(&api));
+    let v1_router = v1_router.layer(axum::middleware::from_fn_with_state(
+        contract,
+        query_contract::enforce,
+    ));
 
     Router::new()
         .merge(infra::router(api))

@@ -459,10 +459,23 @@ pub async fn find_by_id_including_deleted(
     .await
 }
 
-/// List live files under an arrangement, optionally scoped to a voice.
-/// `voice_id = Some(v)` lists that voice's files; `voice_id = None` lists the
-/// full-score files (`voice_id IS NULL`). Ordered newest-first. Applies the
-/// hide-with-references filter on the parent arrangement.
+/// Sort allowlist for the file lists (`GET …/files`, #126): wire name → SQL
+/// column. `name` is the filename without its extension.
+pub const SORT_ALLOWLIST: &[(&str, &str)] = &[("createdAt", "f.created_at"), ("name", "f.name")];
+
+/// The sort a file list uses when the request names none: newest first. The
+/// OpenAPI description must name it; `sort_and_filter_docs_match_the_allowlists`
+/// checks that it does.
+pub const DEFAULT_SORT: (&str, crate::listing::SortDirection) =
+    ("f.created_at", crate::listing::SortDirection::Desc);
+
+/// Filter allowlist: `format` is one of [`FORMATS`].
+pub const FILTER_ALLOWLIST: &[&str] = &["format"];
+
+/// The values of `file.format` (its CHECK constraint, `0011_file.sql`).
+pub const FORMATS: &[&str] = &["lilypond", "musicxml", "pdf", "image"];
+
+/// [`list_sorted`] newest first, unfiltered.
 pub async fn list(
     pool: &PgPool,
     arrangement_id: Uuid,
@@ -470,50 +483,109 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<File>, i64), sqlx::Error> {
-    let rows = sqlx::query_as!(
-        File,
-        r#"
-        SELECT
-            f.id, f.arrangement_id, f.voice_id, f.name, f.format, f.mime_type,
-            f.derived_from_file_id, f.conversion_quality,
-            f.created_at as "created_at: DateTime<Utc>",
-            f.updated_at as "updated_at: DateTime<Utc>",
-            f.created_by,
-            f.deleted_at as "deleted_at: DateTime<Utc>"
-        FROM file f
-        JOIN arrangement a ON a.id = f.arrangement_id
-        WHERE f.arrangement_id = $1
-          AND f.deleted_at IS NULL
-          AND a.deleted_at IS NULL
-          AND ($2::uuid IS NULL AND f.voice_id IS NULL OR f.voice_id = $2)
-        ORDER BY f.created_at DESC, f.id ASC
-        LIMIT $3 OFFSET $4
-        "#,
+    let (column, direction) = DEFAULT_SORT;
+    list_sorted(
+        pool,
         arrangement_id,
         voice_id,
         limit,
         offset,
+        column,
+        direction,
+        None,
     )
-    .fetch_all(pool)
-    .await?;
+    .await
+}
 
-    let total = sqlx::query_scalar!(
-        r#"
-        SELECT count(*) as "count!"
-        FROM file f
-        JOIN arrangement a ON a.id = f.arrangement_id
-        WHERE f.arrangement_id = $1
+/// One page of the live files under an arrangement, plus the total:
+/// `voice_id = Some(v)` lists that voice's files, `None` the full-score files
+/// (`voice_id IS NULL`). Applies the hide-with-references filter on the
+/// parent arrangement. `sort_column` must come from [`SORT_ALLOWLIST`] (via
+/// `listing::resolve_sort`); `id` breaks ties so offset pagination is
+/// stable. `format`, if given, keeps that one format.
+///
+/// [`list`] is this in the default order, unfiltered (the console, WebDAV).
+#[allow(clippy::too_many_arguments)]
+pub async fn list_sorted(
+    pool: &PgPool,
+    arrangement_id: Uuid,
+    voice_id: Option<Uuid>,
+    limit: i64,
+    offset: i64,
+    sort_column: &str,
+    sort_direction: crate::listing::SortDirection,
+    format: Option<&str>,
+) -> Result<(Vec<File>, i64), sqlx::Error> {
+    use sqlx::Row as _;
+    let direction = sort_direction.as_sql();
+    const WHERE: &str = "f.arrangement_id = $1
           AND f.deleted_at IS NULL
           AND a.deleted_at IS NULL
           AND ($2::uuid IS NULL AND f.voice_id IS NULL OR f.voice_id = $2)
-        "#,
-        arrangement_id,
-        voice_id,
-    )
-    .fetch_one(pool)
-    .await?;
+          AND ($3::text IS NULL OR f.format = $3)";
+    // Runtime `sqlx::query`: the ORDER BY column is chosen at runtime, from
+    // the allowlist only (never from input), as in `voice::list_for_arrangement`.
+    let query = format!(
+        r#"
+        SELECT
+            f.id, f.arrangement_id, f.voice_id, f.name, f.format, f.mime_type,
+            f.derived_from_file_id, f.conversion_quality,
+            f.created_at, f.updated_at, f.created_by, f.deleted_at,
+            count(*) OVER() AS total
+        FROM file f
+        JOIN arrangement a ON a.id = f.arrangement_id
+        WHERE {WHERE}
+        ORDER BY {sort_column} {direction}, f.id ASC
+        LIMIT $4 OFFSET $5
+        "#
+    );
+    let rows = sqlx::query(&query)
+        .bind(arrangement_id)
+        .bind(voice_id)
+        .bind(format)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool)
+        .await?;
 
-    Ok((rows, total))
+    let total = match rows.first() {
+        Some(row) => row.try_get::<i64, _>("total")?,
+        // An offset past the end returns no window count: count directly.
+        None => {
+            let count = format!(
+                "SELECT count(*) FROM file f JOIN arrangement a ON a.id = f.arrangement_id
+                 WHERE {WHERE}"
+            );
+            sqlx::query_scalar::<_, i64>(&count)
+                .bind(arrangement_id)
+                .bind(voice_id)
+                .bind(format)
+                .fetch_one(pool)
+                .await?
+        }
+    };
+
+    let files = rows
+        .into_iter()
+        .map(|row| {
+            Ok(File {
+                id: row.try_get("id")?,
+                arrangement_id: row.try_get("arrangement_id")?,
+                voice_id: row.try_get("voice_id")?,
+                name: row.try_get("name")?,
+                format: row.try_get("format")?,
+                mime_type: row.try_get("mime_type")?,
+                derived_from_file_id: row.try_get("derived_from_file_id")?,
+                conversion_quality: row.try_get("conversion_quality")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
+                deleted_at: row.try_get("deleted_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    Ok((files, total))
 }
 
 /// The soft-deleted files for an arrangement (or one of its voices when

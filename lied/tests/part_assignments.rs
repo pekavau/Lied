@@ -623,8 +623,8 @@ async fn list_and_get_and_delete_assignment() {
     let (status, _b, _h) = send(&ctx.app, req("DELETE", &get_url, &tok, None)).await;
     assert_eq!(
         status,
-        axum::http::StatusCode::PRECONDITION_FAILED,
-        "missing If-Match on delete"
+        axum::http::StatusCode::PRECONDITION_REQUIRED,
+        "missing If-Match on delete (#126)"
     );
     let (status, _b, _h) = send(
         &ctx.app,
@@ -636,6 +636,68 @@ async fn list_and_get_and_delete_assignment() {
     // Now gone.
     let (status, _b, _h) = send(&ctx.app, req("GET", &get_url, &tok, None)).await;
     assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+}
+
+/// #126: an item's assignment list filters by `userId` and `voiceId` and
+/// sorts by `createdAt`; before, `filter[…]` and `sort` were silently ignored.
+#[tokio::test]
+async fn assignment_list_filters_by_player_and_voice_and_sorts() {
+    let (ctx, tok, _actor) = setup(membership::Role::Archivist).await;
+    let (coll, item, voice) = seed_item_and_voice(&ctx).await;
+    let anna = create_user(&ctx.pool, "anna").await;
+    let ben = create_user(&ctx.pool, "ben").await;
+    let url = assignments_url(ctx.org, coll, item);
+    for user in [anna, ben] {
+        let (status, _b, _h) = send(
+            &ctx.app,
+            req(
+                "POST",
+                &url,
+                &tok,
+                Some(serde_json::json!({ "userId": user, "voiceId": voice })),
+            ),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+    }
+    let users = |page: &serde_json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["userId"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let get = |query: String| req("GET", &format!("{url}?{query}"), &tok, None);
+
+    let (_s, page, _h) = send(&ctx.app, get(String::new())).await;
+    assert_eq!(
+        users(&page),
+        [ben.to_string(), anna.to_string()],
+        "newest first"
+    );
+    let (_s, page, _h) = send(&ctx.app, get("sort=createdAt:asc".into())).await;
+    assert_eq!(users(&page), [anna.to_string(), ben.to_string()]);
+
+    let (status, page, _h) = send(&ctx.app, get(format!("filter%5BuserId%5D={anna}"))).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(users(&page), [anna.to_string()]);
+    assert_eq!(page["total"], 1);
+    let (_s, page, _h) = send(&ctx.app, get(format!("filter[voiceId]={voice}"))).await;
+    assert_eq!(page["total"], 2);
+    let other = Uuid::now_v7();
+    let (_s, page, _h) = send(
+        &ctx.app,
+        get(format!("filter[voiceId]={other}&filter[userId]={anna}")),
+    )
+    .await;
+    assert_eq!(page["total"], 0);
+
+    let (status, page, _h) = send(&ctx.app, get("filter[userId]=anna".into())).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{page}");
+    assert!(page["errors"].get("filter[userId]").is_some(), "{page}");
+    let (status, _p, _h) = send(&ctx.app, get("sort=notifiedAt".into())).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

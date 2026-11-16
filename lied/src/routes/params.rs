@@ -166,8 +166,9 @@ where
 }
 
 /// Deserialize a raw query string as `T`. `filter[…]` keys are not passed to
-/// `T`: a plain `ApiQuery` ignores them, as it ignores any key it does not
-/// name.
+/// `T`, and keys `T` does not name are skipped here: that a request carries
+/// only the parameters its operation declares is checked once, before any
+/// extractor, by [`super::query_contract`] (#126).
 pub(crate) fn parse_query<T: DeserializeOwned>(query: &str) -> Result<T, AppError> {
     let (controls, _filters) = split_query(query)?;
     deserialize_pairs(controls)

@@ -29,6 +29,7 @@ use crate::domain::membership::Role;
 use crate::domain::{arrangement, file, voice};
 use crate::error::AppError;
 use crate::file_service;
+use crate::listing;
 use crate::pagination::{Page, PageParams};
 use crate::routes::openapi::{
     CommonErrors, Conflict409, Forbidden403, NotFound404, PayloadTooLarge413, Range416,
@@ -36,7 +37,7 @@ use crate::routes::openapi::{
 };
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
-use crate::routes::params::{ApiPath as Path, ApiQuery as Query};
+use crate::routes::params::{ApiListQuery, ApiPath as Path};
 use crate::state::AppState;
 use crate::storage::{self, StorageError};
 
@@ -555,6 +556,22 @@ async fn download_voice_file(
 struct ListQuery {
     limit: Option<u32>,
     offset: Option<u32>,
+    sort: Option<String>,
+}
+
+/// The `format` filter's value: one of [`file::FORMATS`], or empty for none.
+fn format_filter(filters: &[(String, String)]) -> Result<Option<&str>, AppError> {
+    let Some((_, value)) = filters.iter().find(|(field, _)| field == "format") else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "" => Ok(None),
+        value if file::FORMATS.contains(&value) => Ok(Some(value)),
+        _ => Err(AppError::field(
+            "filter[format]",
+            &format!("must be one of: {}", file::FORMATS.join(", ")),
+        )),
+    }
 }
 
 async fn do_list(
@@ -563,7 +580,10 @@ async fn do_list(
     org_id: Uuid,
     arr_id: Uuid,
     voice_id: Option<Uuid>,
-    q: ListQuery,
+    ApiListQuery {
+        params: q,
+        filters: raw_filters,
+    }: ApiListQuery<ListQuery>,
 ) -> Result<Json<Page<FileResponse>>, AppError> {
     require_file_reader(&state, &auth, org_id, arr_id, voice_id).await?;
     scope_arrangement(&state, org_id, arr_id).await?;
@@ -576,13 +596,22 @@ async fn do_list(
         offset: q.offset,
     }
     .resolve(state.config.default_page_size, state.config.max_page_size);
+    let (sort_column, sort_direction) =
+        listing::resolve_sort(q.sort.as_deref(), file::SORT_ALLOWLIST, file::DEFAULT_SORT)
+            .map_err(AppError::Validation)?;
+    let filters = listing::resolve_filters(&raw_filters, file::FILTER_ALLOWLIST)
+        .map_err(AppError::Validation)?;
+    let format = format_filter(&filters)?;
 
-    let (items, total) = file::list(
+    let (items, total) = file::list_sorted(
         &state.db,
         arr_id,
         voice_id,
         i64::from(limit),
         i64::from(offset),
+        sort_column,
+        sort_direction,
+        format,
     )
     .await?;
 
@@ -606,6 +635,10 @@ async fn do_list(
         ("arrangementId" = Uuid,        Path,  description = "Arrangement ID"),
         ("limit"         = Option<u32>, Query, description = "Page size (default 50, max 200)"),
         ("offset"        = Option<u32>, Query, description = "Page offset"),
+        ("sort"          = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending), `name`."),
+        ("filter[format]" = Option<String>, Query,
+            description = "Filter by format: `lilypond`, `musicxml`, `pdf`, `image`"),
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
@@ -621,9 +654,9 @@ async fn list_score_files(
     auth: BearerOrSession,
     State(state): State<AppState>,
     Path((org_id, arr_id)): Path<(Uuid, Uuid)>,
-    Query(q): Query<ListQuery>,
+    query: ApiListQuery<ListQuery>,
 ) -> Result<Json<Page<FileResponse>>, AppError> {
-    do_list(state, auth, org_id, arr_id, None, q).await
+    do_list(state, auth, org_id, arr_id, None, query).await
 }
 
 /// List voice files for a specific voice (whoever may read the voice: staff,
@@ -639,6 +672,10 @@ async fn list_score_files(
         ("voiceId"       = Uuid,        Path,  description = "Voice ID"),
         ("limit"         = Option<u32>, Query, description = "Page size (default 50, max 200)"),
         ("offset"        = Option<u32>, Query, description = "Page offset"),
+        ("sort"          = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending), `name`."),
+        ("filter[format]" = Option<String>, Query,
+            description = "Filter by format: `lilypond`, `musicxml`, `pdf`, `image`"),
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
@@ -654,9 +691,9 @@ async fn list_voice_files(
     auth: BearerOrSession,
     State(state): State<AppState>,
     Path((org_id, arr_id, voice_id)): Path<(Uuid, Uuid, Uuid)>,
-    Query(q): Query<ListQuery>,
+    query: ApiListQuery<ListQuery>,
 ) -> Result<Json<Page<FileResponse>>, AppError> {
-    do_list(state, auth, org_id, arr_id, Some(voice_id), q).await
+    do_list(state, auth, org_id, arr_id, Some(voice_id), query).await
 }
 
 // ---------------------------------------------------------------------------
