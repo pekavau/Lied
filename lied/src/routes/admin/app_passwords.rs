@@ -75,8 +75,9 @@ async fn render(
             "computer's file manager, MuseScore — open your parts. Give each "
             "device its own, so losing one means revoking one. Sign in with "
             "your username " strong { (user.username) } " and the app password; "
-            "your parts are under " code { "/orgs/<org>/" } " and your private "
-            "library under " code { "/users/" (user.slug) "/library/" } "."
+            "the parts assigned to you are under " code { "/my-parts/" } ", the "
+            "music of your organizations under " code { "/orgs/" } " and your "
+            "private library under " code { "/users/" (user.slug) "/library/" } "."
         }
         @match &notice {
             Notice::Created { name, token: plaintext } => {

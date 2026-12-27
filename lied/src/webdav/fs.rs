@@ -12,6 +12,8 @@
 //! - User library (`/users/<user>/library/…`): private free-form MinIO objects.
 
 use std::io::SeekFrom;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use bytes::{Buf, Bytes, BytesMut};
@@ -30,7 +32,7 @@ use crate::file_service;
 use crate::state::AppState;
 use crate::storage;
 use crate::webdav::access::{self, Visibility};
-use crate::webdav::path::ResolvedPath;
+use crate::webdav::path::{ResolvedPath, MY_PARTS};
 
 /// A `DavFileSystem` scoped to one authenticated WebDAV user.
 #[derive(Clone)]
@@ -39,6 +41,8 @@ pub struct LiedFs {
     user_id: Uuid,
     user_slug: String,
     request_id: Option<Uuid>,
+    /// See [`LiedFs::listing_failed`].
+    listing_failed: Arc<AtomicBool>,
 }
 
 impl LiedFs {
@@ -53,7 +57,16 @@ impl LiedFs {
             user_id,
             user_slug,
             request_id,
+            listing_failed: Arc::default(),
         }
+    }
+
+    /// Set once a directory could not be listed. dav-server logs such an
+    /// error and leaves the directory's children out of an otherwise
+    /// successful response, which a mirroring sync client takes for "all
+    /// deleted"; the route turns the response into an error instead.
+    pub fn listing_failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.listing_failed)
     }
 
     fn bucket(&self) -> &str {
@@ -707,6 +720,20 @@ impl LiedFs {
                 self.stat_org_file(arr_id, Some(voice_id), file).await
             }
 
+            MyPartsRoot => Ok(LiedMeta::dir()),
+            MyPartsOrg { org } => {
+                self.my_part_collections(org).await?;
+                Ok(LiedMeta::dir())
+            }
+            MyPartsCollection { org, coll } => {
+                self.require_my_part_collection(org, coll).await?;
+                Ok(LiedMeta::dir())
+            }
+            MyPartsFile { org, coll, file } => {
+                let part = self.my_part_file(org, coll, file).await?;
+                self.stat_my_part(&part).await
+            }
+
             UserHome { user } | LibraryRoot { user } => {
                 self.require_own_library(user)?;
                 Ok(LiedMeta::dir())
@@ -788,6 +815,59 @@ impl LiedFs {
         }
     }
 
+    /// The collections of `org` the caller holds a part in. None at all is
+    /// "not found", whether or not the organization exists.
+    async fn my_part_collections(&self, org: &str) -> FsResult<Vec<String>> {
+        let slugs = access::my_part_collection_slugs(&self.state.db, self.user_id, org)
+            .await
+            .map_err(db_err)?;
+        if slugs.is_empty() {
+            return Err(FsError::NotFound);
+        }
+        Ok(slugs)
+    }
+
+    async fn require_my_part_collection(&self, org: &str, coll: &str) -> FsResult<()> {
+        let slugs = self.my_part_collections(org).await?;
+        if slugs.iter().any(|slug| slug == coll) {
+            Ok(())
+        } else {
+            Err(FsError::NotFound)
+        }
+    }
+
+    async fn my_part_file(
+        &self,
+        org: &str,
+        coll: &str,
+        filename: &str,
+    ) -> FsResult<access::MyPartFile> {
+        access::my_part_files(&self.state.db, self.user_id, org, coll)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .find(|part| part.filename == filename)
+            .ok_or(FsError::NotFound)
+    }
+
+    /// Size and time of a part. One whose object is not there (its upload is
+    /// still running) is not found, never an empty file: a sync client would
+    /// keep that.
+    ///
+    /// The time is the latest of the object's, the row's and the assignment's.
+    /// After a move to another voice the same name holds another file, perhaps
+    /// an older one, and a client that only fetches newer files must see it.
+    async fn stat_my_part(&self, part: &access::MyPartFile) -> FsResult<LiedMeta> {
+        match storage::head_object(&self.state.s3, self.bucket(), &part.key).await {
+            Ok(h) => {
+                let changed = Some(system_time(part.changed_at));
+                Ok(LiedMeta::file(h.size, h.modified.max(changed)))
+            }
+            Err(storage::StorageError::NotFound) => Err(FsError::NotFound),
+            Err(_) => Err(FsError::GeneralFailure),
+        }
+    }
+
     /// The private-library guard: only the owner may touch their own library.
     fn require_own_library(&self, user: &str) -> FsResult<()> {
         if user == self.user_slug {
@@ -827,6 +907,7 @@ impl LiedFs {
         match rp {
             Root => {
                 out.push(dir_entry("orgs", LiedMeta::dir()));
+                out.push(dir_entry(MY_PARTS, LiedMeta::dir()));
                 out.push(dir_entry("users", LiedMeta::dir()));
             }
             OrgsRoot => {
@@ -1017,6 +1098,41 @@ impl LiedFs {
                     out.push(Box::new(e));
                 }
             }
+            MyPartsRoot => {
+                for slug in access::my_part_org_slugs(&self.state.db, self.user_id)
+                    .await
+                    .map_err(db_err)?
+                {
+                    out.push(dir_entry(slug.into_bytes(), LiedMeta::dir()));
+                }
+            }
+            MyPartsOrg { org } => {
+                for slug in self.my_part_collections(org).await? {
+                    out.push(dir_entry(slug.into_bytes(), LiedMeta::dir()));
+                }
+            }
+            MyPartsCollection { org, coll } => {
+                self.require_my_part_collection(org, coll).await?;
+                let parts = access::my_part_files(&self.state.db, self.user_id, org, coll)
+                    .await
+                    .map_err(db_err)?;
+                // A whole march book in one directory: ask for the sizes a few
+                // at a time, not one after another.
+                for chunk in parts.chunks(16) {
+                    let metas =
+                        futures_util::future::join_all(chunk.iter().map(|p| self.stat_my_part(p)))
+                            .await;
+                    for (part, meta) in chunk.iter().zip(metas) {
+                        match meta {
+                            Ok(meta) => {
+                                out.push(dir_entry(part.filename.clone().into_bytes(), meta));
+                            }
+                            Err(FsError::NotFound) => {} // not stored yet
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+            }
             UsersRoot => {
                 out.push(dir_entry(
                     self.user_slug.clone().into_bytes(),
@@ -1041,7 +1157,8 @@ impl LiedFs {
             | VoiceFile { .. }
             | AnnotationFile { .. }
             | CollectionScoreFile { .. }
-            | CollectionVoiceFile { .. } => {
+            | CollectionVoiceFile { .. }
+            | MyPartsFile { .. } => {
                 return Err(FsError::Forbidden);
             }
         }
@@ -1459,6 +1576,11 @@ impl LiedFs {
                     .await?;
                 self.org_file_key(org, &arr_slug, Some(voice), arr_id, Some(voice_id), file)
                     .await
+            }
+            MyPartsFile { org, coll, file } => {
+                let part = self.my_part_file(org, coll, file).await?;
+                let meta = self.stat_my_part(&part).await?;
+                Ok((part.key, meta))
             }
             _ => Err(FsError::Forbidden),
         }
@@ -2060,7 +2182,11 @@ impl DavFileSystem for LiedFs {
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         async move {
             let rp = parse_path(path)?;
-            let entries = self.list(&rp).await?;
+            let entries = self.list(&rp).await.inspect_err(|e| {
+                if *e == FsError::GeneralFailure {
+                    self.listing_failed.store(true, Ordering::Relaxed);
+                }
+            })?;
             let stream = futures_util::stream::iter(entries.into_iter().map(Ok));
             Ok(Box::pin(stream) as FsStream<Box<dyn DavDirEntry>>)
         }

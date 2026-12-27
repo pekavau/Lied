@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT c.slug FROM part_assignment pa\n           JOIN collection_item ci ON ci.id = pa.collection_item_id\n           JOIN collection c ON c.id = ci.collection_id\n           JOIN voice v ON v.id = pa.voice_id\n           JOIN arrangement a ON a.id = v.arrangement_id\n           JOIN organization o ON o.id = c.organization_id\n           WHERE pa.user_id = $1 AND o.slug = $2\n             AND ci.deleted_at IS NULL AND c.deleted_at IS NULL\n             AND v.deleted_at IS NULL AND a.deleted_at IS NULL\n           ORDER BY c.slug",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slug",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a2d743bccdb621287a1a002170c9d92d2986f662249329eebdc12a8452ecb4e0"
+}

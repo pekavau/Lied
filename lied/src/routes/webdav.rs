@@ -1,4 +1,5 @@
-//! WebDAV tree: `/orgs/<org-slug>/...` and `/users/<user-slug>/library/...`.
+//! WebDAV tree: `/orgs/<org-slug>/...`, `/my-parts/...` and
+//! `/users/<user-slug>/library/...`.
 //! App-password (HTTP Basic) auth.
 //!
 //! [`app_password_auth`] authenticates every request (401 +
@@ -6,6 +7,8 @@
 //! handler then builds a per-request [`LiedFs`] scoped to that identity and
 //! drives the request through `dav-server`, honoring soft-delete and per-role
 //! visibility (issue #8). The filesystem backend lives in [`crate::webdav`].
+
+use std::sync::atomic::Ordering;
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -21,9 +24,16 @@ use crate::webdav::LiedFs;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
+        // `/*path` does not match an empty rest, and clients are often given
+        // an address with its trailing slash.
         .route("/orgs", any(dav))
+        .route("/orgs/", any(dav))
         .route("/orgs/*path", any(dav))
+        .route("/my-parts", any(dav))
+        .route("/my-parts/", any(dav))
+        .route("/my-parts/*path", any(dav))
         .route("/users", any(dav))
+        .route("/users/", any(dav))
         .route("/users/*path", any(dav))
         // `route_layer`, not `layer`: the app-password Basic challenge must
         // apply ONLY to these matched WebDAV routes, never to the router's
@@ -117,14 +127,28 @@ async fn dav(State(state): State<AppState>, request: Request) -> Response {
     }
 
     let fs = LiedFs::new(state.clone(), user.user_id, user_slug, request_id);
+    let listing_failed = fs.listing_failed();
     let handler = DavHandler::builder()
         .filesystem(Box::new(fs))
         .locksystem(dav_server::fakels::FakeLs::new())
         .build_handler();
 
+    let is_listing = request.method().as_str() == "PROPFIND";
     let response = handler.handle(request).await;
     let (parts, body) = response.into_parts();
-    Response::from_parts(parts, axum::body::Body::new(body))
+    let body = axum::body::Body::new(body);
+    if !is_listing {
+        return Response::from_parts(parts, body);
+    }
+    // dav-server streams a listing under a 207 it has already decided on, so
+    // whether every directory could be read is known only at its end. Wait for
+    // that: an incomplete listing must not look like a complete one.
+    match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(listing) if !listing_failed.load(Ordering::Relaxed) => {
+            Response::from_parts(parts, axum::body::Body::from(listing))
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Requests refused with 403 before dav-server runs, because dav-server
