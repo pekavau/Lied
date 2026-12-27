@@ -29,6 +29,11 @@ use utoipa::openapi::OpenApi;
 
 use crate::error::AppError;
 
+/// How many undeclared keys one refusal names. The check runs before
+/// authentication, so neither its cost nor the size of its answer may grow
+/// with the number of keys a caller sends.
+const MAX_REPORTED_KEYS: usize = 10;
+
 /// Declared query parameter names per operation, keyed by method and the
 /// axum route pattern (`/v1/orgs/:orgId/members`).
 #[derive(Debug, Default)]
@@ -66,12 +71,16 @@ impl QueryContract {
     }
 
     /// The keys of `query` that `declared` does not name, decoded (a browser
-    /// form sends `filter%5Bstatus%5D`), in order of first appearance.
+    /// form sends `filter%5Bstatus%5D`), in order of first appearance: the
+    /// first [`MAX_REPORTED_KEYS`] of them, where the scan stops.
     fn undeclared(declared: &BTreeSet<String>, query: &str) -> Vec<String> {
         let mut unknown: Vec<String> = Vec::new();
         for (key, _) in form_urlencoded::parse(query.as_bytes()) {
             if !declared.contains(key.as_ref()) && !unknown.iter().any(|k| *k == key) {
                 unknown.push(key.into_owned());
+                if unknown.len() == MAX_REPORTED_KEYS {
+                    break;
+                }
             }
         }
         unknown
@@ -118,8 +127,8 @@ fn operations_of(item: &PathItem) -> Vec<(Method, &Operation)> {
 }
 
 /// The middleware: refuse a request whose query names a parameter its
-/// operation does not declare, with a 400 listing each such key and what the
-/// operation does take.
+/// operation does not declare, with a 400 listing such keys (at most
+/// [`MAX_REPORTED_KEYS`]) and what the operation does take.
 pub async fn enforce(
     State(contract): State<Arc<QueryContract>>,
     request: Request,
@@ -182,6 +191,16 @@ mod tests {
         );
         // A key without `=` is still a key.
         assert_eq!(QueryContract::undeclared(&d, "sort"), vec!["sort"]);
+    }
+
+    /// The check runs before authentication: a query of thousands of distinct
+    /// unknown keys must not buy a quadratic scan or a multi-megabyte answer.
+    #[test]
+    fn a_flood_of_unknown_keys_is_reported_only_in_part() {
+        let query: Vec<String> = (0..10_000).map(|i| format!("k{i}")).collect();
+        let unknown = QueryContract::undeclared(&declared(&["limit"]), &query.join("&"));
+        assert_eq!(unknown.len(), MAX_REPORTED_KEYS);
+        assert_eq!(unknown[0], "k0");
     }
 
     #[test]
