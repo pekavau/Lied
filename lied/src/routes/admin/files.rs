@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::auth::extractors::AuthSession;
 use crate::domain::audit_log::audit;
 use crate::domain::file;
+use crate::file_history;
 use crate::file_service;
 use crate::routes::admin::arrangements::{
     audit_ctx, csrf_token, error_page, require_found, scoped_arrangement, scoped_voice,
@@ -78,6 +79,22 @@ pub fn router() -> Router<AppState> {
         .route(
             "/orgs/:org_id/arrangements/:arr_id/voices/:voice_id/files/:file_id/undelete",
             post(undelete_voice),
+        )
+        .route(
+            "/orgs/:org_id/arrangements/:arr_id/files/:file_id/versions",
+            get(score_versions_page),
+        )
+        .route(
+            "/orgs/:org_id/arrangements/:arr_id/files/:file_id/versions/:version_id/restore",
+            post(restore_score_version),
+        )
+        .route(
+            "/orgs/:org_id/arrangements/:arr_id/voices/:voice_id/files/:file_id/versions",
+            get(voice_versions_page),
+        )
+        .route(
+            "/orgs/:org_id/arrangements/:arr_id/voices/:voice_id/files/:file_id/versions/:version_id/restore",
+            post(restore_voice_version),
         )
         .merge(streaming)
 }
@@ -205,6 +222,13 @@ async fn files_page(
     } else {
         (Vec::new(), 0)
     };
+    // A removed file whose slot a newer one has taken cannot simply be undeleted;
+    // it comes back through the versions screen. If the lookup fails, offer
+    // the button: the undelete itself still refuses.
+    let deleted_ids: Vec<Uuid> = deleted.iter().map(|f| f.id).collect();
+    let superseded = file::superseded(&state.db, &deleted_ids)
+        .await
+        .unwrap_or_default();
     let sizes = collect_sizes(&state, arr_id, voice_id, &files).await;
 
     let heading = match target.voice_id {
@@ -243,6 +267,8 @@ async fn files_page(
                             a href=(target.download_url(f.id)) { "Download" }
                             @if can_edit {
                                 " "
+                                a href=(format!("{base}/{}/versions", f.id)) { "Versions" }
+                                " "
                                 form class="inline" method="post" enctype="multipart/form-data"
                                      action=(format!("{base}/{}/replace?csrf={token}", f.id)) {
                                     input type="file" name="file" required;
@@ -280,7 +306,7 @@ async fn files_page(
             }
 
             @if !deleted.is_empty() {
-                h2 { "Previous / deleted versions" }
+                h2 { "Replaced and deleted files" }
                 @if deleted_total > deleted.len() as i64 {
                     p class="muted" {
                         "Showing the " (deleted.len()) " most recently deleted of "
@@ -296,10 +322,14 @@ async fn files_page(
                                 td { (f.format) }
                                 td { @if let Some(t) = f.deleted_at { (t.format("%Y-%m-%d %H:%M")) } }
                                 td {
-                                    form class="inline" method="post" action=(format!("{base}/{}/undelete", f.id)) {
-                                        (layout::csrf_field(&token))
-                                        button type="submit" { "Restore" }
+                                    @if !superseded.contains(&f.id) {
+                                        form class="inline" method="post" action=(format!("{base}/{}/undelete", f.id)) {
+                                            (layout::csrf_field(&token))
+                                            button type="submit" { "Restore" }
+                                        }
+                                        " "
                                     }
+                                    a href=(format!("{base}/{}/versions", f.id)) { "Versions" }
                                 }
                             }
                         }
@@ -626,15 +656,16 @@ async fn do_delete(
     if !ctx.can_edit_arrangements() {
         return console::section_forbidden(&ctx);
     }
-    if let Err(response) = require_found(
+    let f = match require_found(
         scoped_file(&state, arr_id, voice_id, file_id).await,
         &ctx,
         Section::Arrangements,
         "File not found.",
     ) {
-        return response;
-    }
-    match file::soft_delete(&state.db, file_id).await {
+        Ok(f) => f,
+        Err(response) => return response,
+    };
+    match file_service::delete(&state, &f).await {
         Ok(true) => {
             audit(
                 &state.db,
@@ -712,7 +743,7 @@ async fn do_undelete(
         Err(file::FileError::Superseded) => error_page(
             &ctx,
             StatusCode::CONFLICT,
-            "A newer file has taken this file's storage slot, so restoring it would serve the wrong content.",
+            "A newer file has taken this one's place. Open its versions to bring the old content back.",
         ),
         Err(error) => {
             tracing::error!(%error, "failed to undelete file");
@@ -722,6 +753,153 @@ async fn do_undelete(
                 "Could not restore the file.",
             )
         }
+    }
+}
+
+/// How long replaced content can be brought back, for the versions screen.
+fn retention_note(days: u32) -> String {
+    match days {
+        0 => "Replaced and deleted content is kept forever on this server.".to_string(),
+        1 => "Replaced content is kept for 1 day, then it is gone for good.".to_string(),
+        n => format!("Replaced content is kept for {n} days, then it is gone for good."),
+    }
+}
+
+async fn versions_page(
+    state: AppState,
+    auth: Option<AuthSession>,
+    ids: (Uuid, Uuid, Option<Uuid>, Uuid),
+    session: tower_sessions::Session,
+) -> Response {
+    let (org_id, arr_id, voice_id, file_id) = ids;
+    let (ctx, target) = match enter_target(&state, auth, org_id, arr_id, voice_id).await {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    if !ctx.can_edit_arrangements() {
+        return console::section_forbidden(&ctx);
+    }
+    let token = match csrf_token(&ctx, &session).await {
+        Ok(token) => token,
+        Err(response) => return response,
+    };
+    let f = match require_found(
+        scoped_file_including_deleted(&state, arr_id, voice_id, file_id).await,
+        &ctx,
+        Section::Arrangements,
+        "File not found.",
+    ) {
+        Ok(f) => f,
+        Err(response) => return response,
+    };
+    let versions = match file_history::list(&state, &f).await {
+        Ok(versions) => versions,
+        Err(error) => {
+            tracing::error!(%error, "failed to list a file's versions");
+            return error_page(
+                &ctx,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load the file's versions.",
+            );
+        }
+    };
+
+    let base = target.base_url();
+    let has_current = versions.iter().any(|v| v.is_current);
+    let body = html! {
+        h2 { "Versions of " (f.name) " (" (f.format) ")" }
+        p class="muted" {
+            (retention_note(state.config.s3_version_retention_days))
+            " Restoring a version makes it the current file; what it replaces "
+            "becomes a version too, so a restore can be undone."
+        }
+        @if !has_current && !versions.is_empty() {
+            p class="muted" { "This file is deleted. Restoring a version brings it back." }
+        }
+        @if versions.is_empty() {
+            p class="muted" { "No content of this file is kept any more." }
+        } @else {
+            table {
+                thead { tr {
+                    th { "Uploaded" } th { "By" } th { "Size" } th { "Kept until" } th {}
+                } }
+                tbody {
+                    @for v in &versions {
+                        tr {
+                            td { (v.created_at.format("%Y-%m-%d %H:%M")) }
+                            td { (v.created_by_name.as_deref().unwrap_or("—")) }
+                            td { @match v.size { Some(n) => (human_size(n)), None => "?" } }
+                            td {
+                                @if v.is_buried { "current, but other content was stored over it: restore to repair" }
+                                @else if v.is_current { "current" }
+                                @else if let Some(at) = v.expires_at { (at.format("%Y-%m-%d %H:%M")) }
+                                @else { "—" }
+                            }
+                            td {
+                                a href=(format!("{}/versions/{}", target.download_url(f.id), v.id)) { "Download" }
+                                @if !v.is_current || v.is_buried {
+                                    " "
+                                    form class="inline" method="post"
+                                         action=(format!("{base}/{}/versions/{}/restore", f.id, v.id)) {
+                                        (layout::csrf_field(&token))
+                                        button type="submit" { "Restore" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p { a href=(base) { "← Back to files" } }
+    };
+    Html(console::console_page(&ctx, Section::Arrangements, body).into_string()).into_response()
+}
+
+async fn do_restore_version(
+    state: AppState,
+    auth: Option<AuthSession>,
+    ids: (Uuid, Uuid, Option<Uuid>, Uuid),
+    version_id: Uuid,
+    request_id: Uuid,
+) -> Response {
+    use file_history::RestoreError;
+
+    let (org_id, arr_id, voice_id, file_id) = ids;
+    let (ctx, target) = match enter_target(&state, auth, org_id, arr_id, voice_id).await {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    if !ctx.can_edit_arrangements() {
+        return console::section_forbidden(&ctx);
+    }
+    let f = match require_found(
+        scoped_file_including_deleted(&state, arr_id, voice_id, file_id).await,
+        &ctx,
+        Section::Arrangements,
+        "File not found.",
+    ) {
+        Ok(f) => f,
+        Err(response) => return response,
+    };
+    match file_history::restore(&state, &f, version_id, audit_ctx(&ctx, request_id)).await {
+        Ok(_) => Redirect::to(&target.base_url()).into_response(),
+        Err(RestoreError::Gone) => error_page(
+            &ctx,
+            StatusCode::NOT_FOUND,
+            "This version is no longer kept, so it can't be restored.",
+        ),
+        Err(RestoreError::AlreadyCurrent) => error_page(
+            &ctx,
+            StatusCode::CONFLICT,
+            "This version is the current file already.",
+        ),
+        Err(RestoreError::Changed) => error_page(
+            &ctx,
+            StatusCode::CONFLICT,
+            "The file changed in the meantime. Open its versions again.",
+        ),
+        Err(RestoreError::Write(error)) => upload_error_page(&ctx, error),
     }
 }
 
@@ -875,6 +1053,62 @@ async fn undelete_voice(
         state,
         auth,
         (org_id, arr_id, Some(voice_id), file_id),
+        request_id,
+    )
+    .await
+}
+
+async fn score_versions_page(
+    State(state): State<AppState>,
+    auth: Option<AuthSession>,
+    Path((org_id, arr_id, file_id)): Path<(Uuid, Uuid, Uuid)>,
+    session: tower_sessions::Session,
+) -> Response {
+    versions_page(state, auth, (org_id, arr_id, None, file_id), session).await
+}
+
+async fn voice_versions_page(
+    State(state): State<AppState>,
+    auth: Option<AuthSession>,
+    Path((org_id, arr_id, voice_id, file_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    session: tower_sessions::Session,
+) -> Response {
+    versions_page(
+        state,
+        auth,
+        (org_id, arr_id, Some(voice_id), file_id),
+        session,
+    )
+    .await
+}
+
+async fn restore_score_version(
+    State(state): State<AppState>,
+    auth: Option<AuthSession>,
+    Path((org_id, arr_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    RequestId(request_id): RequestId,
+) -> Response {
+    do_restore_version(
+        state,
+        auth,
+        (org_id, arr_id, None, file_id),
+        version_id,
+        request_id,
+    )
+    .await
+}
+
+async fn restore_voice_version(
+    State(state): State<AppState>,
+    auth: Option<AuthSession>,
+    Path((org_id, arr_id, voice_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+    RequestId(request_id): RequestId,
+) -> Response {
+    do_restore_version(
+        state,
+        auth,
+        (org_id, arr_id, Some(voice_id), file_id),
+        version_id,
         request_id,
     )
     .await

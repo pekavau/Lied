@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE file f SET storage_version_id = $3\n           WHERE f.id = $1\n             AND f.storage_version_id IS NOT DISTINCT FROM $2\n             AND NOT EXISTS (\n                 SELECT 1 FROM file n\n                 WHERE n.arrangement_id = f.arrangement_id\n                   AND n.voice_id IS NOT DISTINCT FROM f.voice_id\n                   AND n.name = f.name AND n.mime_type = f.mime_type\n                   AND (n.created_at, n.id) > (f.created_at, f.id))\n             AND ($3 = 'null' OR NOT EXISTS (\n                 SELECT 1 FROM file o\n                 WHERE o.storage_version_id = $3 AND o.id <> f.id))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3c57073fda4bceb57de8e04aec3fc7ed167f64a4f411ce3e74e8a1a6ed2f7995"
+}

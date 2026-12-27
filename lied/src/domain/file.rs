@@ -813,6 +813,187 @@ pub async fn undelete(pool: &PgPool, id: Uuid, max_files: u32) -> Result<bool, F
     Err(FileError::Superseded)
 }
 
+/// Whether an object version is recorded for a file other than `id`.
+pub async fn is_version_of_another(
+    pool: &PgPool,
+    id: Uuid,
+    version_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM file WHERE storage_version_id = $2 AND id <> $1
+           ) as "exists!""#,
+        id,
+        version_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The last file stored under this name and exact type, live or deleted: the
+/// one whose content the next write to that key covers.
+pub async fn find_last_stored(
+    pool: &PgPool,
+    arrangement_id: Uuid,
+    voice_id: Option<Uuid>,
+    name: &str,
+    mime_type: &str,
+) -> Result<Option<File>, sqlx::Error> {
+    sqlx::query_as!(
+        File,
+        r#"
+        SELECT
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
+            created_at as "created_at: DateTime<Utc>",
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by,
+            deleted_at as "deleted_at: DateTime<Utc>"
+        FROM file
+        WHERE arrangement_id = $1 AND voice_id IS NOT DISTINCT FROM $2
+          AND name = $3 AND mime_type = $4
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+        "#,
+        arrangement_id,
+        voice_id,
+        name,
+        mime_type,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Record which object version holds a file's bytes, once they are stored
+/// (#117).
+pub async fn set_storage_version(
+    pool: &PgPool,
+    id: Uuid,
+    version_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"UPDATE file SET storage_version_id = $2 WHERE id = $1"#,
+        id,
+        version_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The object version recorded for a file, if any.
+pub async fn storage_version(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar!(r#"SELECT storage_version_id FROM file WHERE id = $1"#, id)
+            .fetch_optional(pool)
+            .await?
+            .flatten(),
+    )
+}
+
+/// As [`set_storage_version`], for a version found by asking the store what is
+/// at the file's key now. Only while that content can be the file's own:
+/// `known` is still what is recorded, no newer file used the key (a write
+/// inserts its row *before* it overwrites the object), and the version is not
+/// recorded for another file (a deleted voice's slug, and with it the key,
+/// can be taken by a new voice).
+pub async fn adopt_storage_version(
+    pool: &PgPool,
+    id: Uuid,
+    known: Option<&str>,
+    version_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query!(
+        r#"UPDATE file f SET storage_version_id = $3
+           WHERE f.id = $1
+             AND f.storage_version_id IS NOT DISTINCT FROM $2
+             AND NOT EXISTS (
+                 SELECT 1 FROM file n
+                 WHERE n.arrangement_id = f.arrangement_id
+                   AND n.voice_id IS NOT DISTINCT FROM f.voice_id
+                   AND n.name = f.name AND n.mime_type = f.mime_type
+                   AND (n.created_at, n.id) > (f.created_at, f.id))
+             AND ($3 = 'null' OR NOT EXISTS (
+                 SELECT 1 FROM file o
+                 WHERE o.storage_version_id = $3 AND o.id <> f.id))"#,
+        id,
+        known,
+        version_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// One file of a slot's history, with what identifies its content in the
+/// object store.
+#[derive(Debug, Clone)]
+pub struct SlotFile {
+    pub id: Uuid,
+    pub mime_type: String,
+    pub storage_version_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
+    /// Who stored it, for display.
+    pub created_by_name: Option<String>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Every file that was ever stored in `file`'s slot — the same arrangement,
+/// voice, name and format — newest first, `file` itself included.
+pub async fn list_slot(pool: &PgPool, file: &File) -> Result<Vec<SlotFile>, sqlx::Error> {
+    sqlx::query_as!(
+        SlotFile,
+        r#"
+        SELECT
+            f.id, f.mime_type, f.storage_version_id,
+            f.created_at as "created_at: DateTime<Utc>",
+            f.created_by,
+            u.display_name as "created_by_name?",
+            f.deleted_at as "deleted_at: DateTime<Utc>"
+        FROM file f
+        LEFT JOIN "user" u ON u.id = f.created_by
+        WHERE f.arrangement_id = $1
+          AND f.voice_id IS NOT DISTINCT FROM $2
+          AND f.name = $3 AND f.format = $4
+        ORDER BY f.created_at DESC, f.id DESC
+        "#,
+        file.arrangement_id,
+        file.voice_id,
+        file.name,
+        file.format.as_str(),
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Which of these removed files [`undelete`] would refuse because a newer file
+/// has taken their slot. Those come back through their history instead.
+pub async fn superseded(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<std::collections::HashSet<Uuid>, sqlx::Error> {
+    Ok(sqlx::query_scalar!(
+        r#"
+        SELECT f.id FROM file f
+        WHERE f.id = ANY($1)
+          AND EXISTS (
+              SELECT 1 FROM file newer
+              WHERE newer.arrangement_id = f.arrangement_id
+                AND newer.voice_id IS NOT DISTINCT FROM f.voice_id
+                AND newer.name = f.name AND newer.format = f.format
+                AND newer.id <> f.id
+                AND newer.created_at > f.created_at
+          )
+        "#,
+        ids,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect())
+}
+
 /// Hard-delete a file **row** (no MinIO operation). Used to roll back a
 /// never-written upload: the `create` inserted a row, then the byte stream
 /// failed, so the row references no object and must vanish entirely — a

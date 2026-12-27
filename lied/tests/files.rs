@@ -1885,3 +1885,639 @@ async fn file_lists_sort_and_filter_by_format() {
         assert_eq!(status, 400);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Versions (#117)
+// ---------------------------------------------------------------------------
+
+/// A context whose bucket keeps versions, as startup sets it up.
+async fn versioned(max_files_per_voice: u32) -> Ctx {
+    let ctx = Ctx::build(200 * 1024 * 1024, max_files_per_voice).await;
+    lied::storage::ensure_versioning(&ctx.state.s3, &ctx.state.config.s3_bucket, 30)
+        .await
+        .expect("versioning on");
+    ctx
+}
+
+async fn send(
+    ctx: &Ctx,
+    method: &str,
+    uri: &str,
+    token: &str,
+) -> (axum::http::StatusCode, Vec<u8>) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = ctx.app.clone().oneshot(request).await.unwrap();
+    (response.status(), body_bytes(response).await)
+}
+
+/// Replace the file at `uri`; returns the new file's id.
+async fn replace_pdf(ctx: &Ctx, token: &str, uri: &str, bytes: &[u8]) -> Uuid {
+    let (mut parts, body) =
+        multipart_upload(uri, token, "part.pdf", "application/pdf", bytes).into_parts();
+    parts.method = axum::http::Method::PUT;
+    let response = ctx
+        .app
+        .clone()
+        .oneshot(axum::http::Request::from_parts(parts, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let file = body_json(response).await;
+    file["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// The versions listed at `file_uri`, as `(id, is current)`.
+async fn versions(ctx: &Ctx, token: &str, file_uri: &str) -> Vec<(Uuid, bool)> {
+    let (status, page) = get_json(ctx, &format!("{file_uri}/versions"), token).await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(total(&page), items.len() as i64);
+    items
+        .iter()
+        .map(|v| {
+            assert_eq!(
+                v["expiresAt"].is_null(),
+                v["isCurrent"] == true,
+                "only superseded content has an end: {v}"
+            );
+            (
+                v["id"].as_str().unwrap().parse().unwrap(),
+                v["isCurrent"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// #117: replaced content is listed, can be read, and comes back as a new
+/// current file; what it replaces becomes a version, so that is undoable too.
+#[tokio::test]
+async fn an_older_version_is_listed_read_and_restored() {
+    let ctx = versioned(50).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let voice_id = seed_voice(&ctx.state, arr_id, "Flute 1").await;
+    let arrangement = format!("/v1/orgs/{org_id}/arrangements/{arr_id}");
+
+    for files in [
+        format!("{arrangement}/files"),
+        format!("{arrangement}/voices/{voice_id}/files"),
+    ] {
+        let restores = audit_count(&ctx.pool, "file.restore_version").await;
+        let first = upload_pdf(&ctx, &token, &files, b"%PDF first").await;
+        let second = replace_pdf(&ctx, &token, &format!("{files}/{first}"), b"%PDF 2nd").await;
+        let third = replace_pdf(&ctx, &token, &format!("{files}/{second}"), b"%PDF third").await;
+        let expected = [(third, true), (second, false), (first, false)];
+        assert_eq!(
+            versions(&ctx, &token, &format!("{files}/{third}")).await,
+            expected
+        );
+        // Any file of the history names it, so a stale id still works.
+        assert_eq!(
+            versions(&ctx, &token, &format!("{files}/{first}")).await,
+            expected
+        );
+        let (_, page) = get_json(
+            &ctx,
+            &format!("{files}/{third}/versions?limit=1&offset=1"),
+            &token,
+        )
+        .await;
+        assert_eq!(total(&page), 3);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["id"], second.to_string());
+        assert_eq!(page["items"][0]["size"], 8);
+
+        let (_, page) = get_json(
+            &ctx,
+            &format!("{files}/{third}/versions?sort=createdAt:asc"),
+            &token,
+        )
+        .await;
+        assert_eq!(page["items"][0]["id"], first.to_string());
+
+        // Look at the old content before restoring it, partially too.
+        let version = format!("{files}/{third}/versions/{first}");
+        let (status, body) = send(&ctx, "GET", &version, &token).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body, b"%PDF first");
+        let mut ranged = get_request(&version, &token);
+        ranged
+            .headers_mut()
+            .insert(axum::http::header::RANGE, "bytes=5-9".parse().unwrap());
+        let response = ctx.app.clone().oneshot(ranged).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body_bytes(response).await, b"first");
+
+        let (status, body) = send(&ctx, "POST", &format!("{version}/restore"), &token).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let fourth: Uuid = restored["id"].as_str().unwrap().parse().unwrap();
+        assert!(![first, second, third].contains(&fourth));
+        let (_, body) = send(&ctx, "GET", &format!("{files}/{fourth}"), &token).await;
+        assert_eq!(body, b"%PDF first");
+        assert_eq!(
+            versions(&ctx, &token, &format!("{files}/{fourth}")).await,
+            [
+                (fourth, true),
+                (third, false),
+                (second, false),
+                (first, false)
+            ]
+        );
+        assert_eq!(
+            audit_count(&ctx.pool, "file.restore_version").await,
+            restores + 1
+        );
+
+        // Undo the restore.
+        let undo = format!("{files}/{fourth}/versions/{third}/restore");
+        let (status, body) = send(&ctx, "POST", &undo, &token).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let current = format!("{files}/{}", restored["id"].as_str().unwrap());
+        let (_, body) = send(&ctx, "GET", &current, &token).await;
+        assert_eq!(body, b"%PDF third");
+
+        // The current file is not an older version of itself.
+        let (status, _) = send(
+            &ctx,
+            "POST",
+            &format!(
+                "{current}/versions/{}/restore",
+                restored["id"].as_str().unwrap()
+            ),
+            &token,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    }
+    let payload: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM audit_log WHERE action = 'file.restore_version' ORDER BY at DESC LIMIT 1",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(payload["bytes"], 10);
+    assert!(payload["restoredFrom"].is_string() && payload["replaced"].is_string());
+}
+
+/// #117: a deleted file comes back through its versions, even the content
+/// that is still on top in the store, and counts against the voice's limit
+/// like any new file.
+#[tokio::test]
+async fn a_deleted_file_is_restored_from_its_versions() {
+    let ctx = versioned(1).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let files = format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files");
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    let last = replace_pdf(&ctx, &token, &format!("{files}/{old}"), b"%PDF last").await;
+    let (status, _) = send(&ctx, "DELETE", &format!("{files}/{last}"), &token).await;
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+
+    let (_, page) = get_json(&ctx, &format!("{files}/{last}/versions"), &token).await;
+    let listed: Vec<(&str, &serde_json::Value)> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["id"].as_str().unwrap(), &v["isCurrent"]))
+        .collect();
+    let (old_id, last_id) = (old.to_string(), last.to_string());
+    assert_eq!(
+        listed,
+        [
+            (last_id.as_str(), &false.into()),
+            (old_id.as_str(), &false.into())
+        ]
+    );
+
+    // The voice is full: a file of another name took the one place.
+    let request = multipart_upload(&files, &token, "other.pdf", "application/pdf", PDF);
+    let other = body_json(ctx.app.clone().oneshot(request).await.unwrap()).await;
+    let restore = |id: Uuid| format!("{files}/{last}/versions/{id}/restore");
+    let (status, _) = send(&ctx, "POST", &restore(last), &token).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    let other = format!("{files}/{}", other["id"].as_str().unwrap());
+    send(&ctx, "DELETE", &other, &token).await;
+
+    for (id, content) in [(last, &b"%PDF last"[..]), (old, b"%PDF old")] {
+        let (status, body) = send(&ctx, "POST", &restore(id), &token).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let current = format!("{files}/{}", restored["id"].as_str().unwrap());
+        let (_, body) = send(&ctx, "GET", &current, &token).await;
+        assert_eq!(body, content);
+    }
+}
+
+/// #117: content the store has given up is neither listed nor restorable.
+#[tokio::test]
+async fn a_version_the_store_no_longer_holds_is_not_offered() {
+    let ctx = versioned(50).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let files = format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files");
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    let new = replace_pdf(&ctx, &token, &format!("{files}/{old}"), b"%PDF new").await;
+
+    // What the lifecycle rule does once the window is over.
+    let (key, version_id): (String, String) = sqlx::query_as(
+        "SELECT a.payload->>'key', f.storage_version_id
+         FROM file f JOIN audit_log a ON a.target_id = f.id WHERE f.id = $1",
+    )
+    .bind(old)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    ctx.state
+        .s3
+        .delete_object()
+        .bucket(&ctx.state.config.s3_bucket)
+        .key(&key)
+        .version_id(&version_id)
+        .send()
+        .await
+        .expect("drop the old version");
+
+    let current = format!("{files}/{new}");
+    assert_eq!(versions(&ctx, &token, &current).await, [(new, true)]);
+    let version = format!("{current}/versions/{old}");
+    for (method, uri) in [
+        ("GET", version.clone()),
+        ("POST", format!("{version}/restore")),
+    ] {
+        let (status, _) = send(&ctx, method, &uri, &token).await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{method}");
+    }
+    let (_, body) = send(&ctx, "GET", &current, &token).await;
+    assert_eq!(body, b"%PDF new", "the refused restore changed nothing");
+}
+
+/// #117: a file that never recorded its version (stored before the column
+/// existed), or whose recorded one the store does not know (a bucket rebuilt
+/// from a backup), records it when it is replaced or deleted: its content
+/// is not lost to the history.
+#[tokio::test]
+async fn a_file_without_a_usable_version_records_it_when_replaced_or_deleted() {
+    let ctx = versioned(50).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let files = format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files");
+    let mut id = upload_pdf(&ctx, &token, &files, b"%PDF 0").await;
+    let unknown = Uuid::new_v4().to_string();
+    for (n, recorded) in [None, Some(unknown.as_str())].into_iter().enumerate() {
+        sqlx::query("UPDATE file SET storage_version_id = $2 WHERE id = $1")
+            .bind(id)
+            .bind(recorded)
+            .execute(&ctx.pool)
+            .await
+            .unwrap();
+        // The live file is listed whatever it has recorded.
+        assert_eq!(
+            versions(&ctx, &token, &format!("{files}/{id}")).await[0],
+            (id, true)
+        );
+        let content = format!("%PDF {}", n + 1);
+        let new = replace_pdf(&ctx, &token, &format!("{files}/{id}"), content.as_bytes()).await;
+        let (status, body) =
+            send(&ctx, "GET", &format!("{files}/{new}/versions/{id}"), &token).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{recorded:?}");
+        assert_eq!(body, format!("%PDF {n}").as_bytes());
+        id = new;
+    }
+
+    // Deleted, and the name then used for a new upload.
+    sqlx::query("UPDATE file SET storage_version_id = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    send(&ctx, "DELETE", &format!("{files}/{id}"), &token).await;
+    let new = upload_pdf(&ctx, &token, &files, b"%PDF new").await;
+    let version = format!("{files}/{new}/versions/{id}");
+    let (status, body) = send(&ctx, "GET", &version, &token).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(body, b"%PDF 2");
+}
+
+/// #117: the history is for whoever may replace the file, and stays inside
+/// its organization, arrangement and file.
+#[tokio::test]
+async fn file_versions_are_scoped_and_for_editors_only() {
+    let ctx = versioned(50).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let (other_org, stranger) = seed_org_archivist(&ctx.state, "Other", "other").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let voice_id = seed_voice(&ctx.state, arr_id, "Flute 1").await;
+    let arrangement = format!("/v1/orgs/{org_id}/arrangements/{arr_id}");
+    let files = format!("{arrangement}/files");
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    let new = replace_pdf(&ctx, &token, &format!("{files}/{old}"), b"%PDF new").await;
+    let voice_files = format!("{arrangement}/voices/{voice_id}/files");
+    let voice_file = upload_pdf(&ctx, &token, &voice_files, b"%PDF voice").await;
+    let (_, conductor) = seed_member(&ctx.state, org_id, "cond", membership::Role::Conductor).await;
+
+    let calls = |base: &str, file: Uuid, version: Uuid| {
+        let versions = format!("{base}/{file}/versions");
+        [
+            ("GET", versions.clone()),
+            ("GET", format!("{versions}/{version}")),
+            ("POST", format!("{versions}/{version}/restore")),
+        ]
+    };
+    for (method, uri) in calls(&files, new, old) {
+        for (who, token) in [("conductor", &conductor), ("stranger", &stranger)] {
+            let (status, _) = send(&ctx, method, &uri, token).await;
+            assert_eq!(status, 403, "{who} {method} {uri}");
+        }
+    }
+    // Under the other org's own path, the file is not there.
+    let elsewhere = format!("/v1/orgs/{other_org}/arrangements/{arr_id}/files");
+    for (method, uri) in calls(&elsewhere, new, old) {
+        assert_eq!(send(&ctx, method, &uri, &stranger).await.0, 404, "{uri}");
+    }
+    // A full-score file is not a voice's, and another file's version is not
+    // this one's.
+    for (method, uri) in calls(&voice_files, new, old) {
+        assert_eq!(send(&ctx, method, &uri, &token).await.0, 404, "{uri}");
+    }
+    for (method, uri) in &calls(&voice_files, voice_file, old)[1..] {
+        assert_eq!(send(&ctx, method, uri, &token).await.0, 404, "{uri}");
+    }
+}
+
+/// #117: `png` and `jpg` share a slot (one `image` format) but not a storage
+/// key; restoring across them brings the right bytes and type back.
+#[tokio::test]
+async fn an_image_version_of_another_type_is_restored() {
+    let ctx = versioned(50).await;
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    let files = format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files");
+    let upload = |name: &'static str, mime: &'static str, bytes: &'static [u8]| {
+        let request = multipart_upload(&files, &token, name, mime, bytes);
+        let app = ctx.app.clone();
+        async move { body_json(app.oneshot(request).await.unwrap()).await }
+    };
+    let png = upload("cover.png", "image/png", b"png bytes").await;
+    let png_id = png["id"].as_str().unwrap();
+    send(&ctx, "DELETE", &format!("{files}/{png_id}"), &token).await;
+    let jpg = upload("cover.jpg", "image/jpeg", b"jpg bytes").await;
+    let jpg_id = jpg["id"].as_str().unwrap();
+
+    let (status, body) = send(
+        &ctx,
+        "POST",
+        &format!("{files}/{jpg_id}/versions/{png_id}/restore"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(restored["mimeType"], "image/png");
+    let current = format!("{files}/{}", restored["id"].as_str().unwrap());
+    assert_eq!(send(&ctx, "GET", &current, &token).await.1, b"png bytes");
+    let (_, jpg) = send(&ctx, "GET", &format!("{current}/versions/{jpg_id}"), &token).await;
+    assert_eq!(jpg, b"jpg bytes");
+}
+
+/// Forget what #117 records, as for a file stored before it.
+async fn forget_version(ctx: &Ctx, id: Uuid) {
+    sqlx::query("UPDATE file SET storage_version_id = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+}
+
+async fn org_files(ctx: &Ctx) -> (String, String) {
+    let (org_id, token) = seed_org_archivist(&ctx.state, "Org", "arch").await;
+    let arr_id = seed_arrangement(&ctx.state, org_id, "Overture").await;
+    (
+        token,
+        format!("/v1/orgs/{org_id}/arrangements/{arr_id}/files"),
+    )
+}
+
+async fn content(ctx: &Ctx, token: &str, uri: &str) -> Vec<u8> {
+    let (status, body) = send(ctx, "GET", uri, token).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{uri}");
+    body
+}
+
+/// PR #139 review: an object older than the bucket's versioning has the
+/// version id `null`, and is kept and restorable like any other.
+#[tokio::test]
+async fn a_file_older_than_bucket_versioning_is_restorable() {
+    let ctx = Ctx::build(200 * 1024 * 1024, 50).await;
+    let (token, files) = org_files(&ctx).await;
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    lied::storage::ensure_versioning(&ctx.state.s3, &ctx.state.config.s3_bucket, 30)
+        .await
+        .unwrap();
+    let new = replace_pdf(&ctx, &token, &format!("{files}/{old}"), b"%PDF new").await;
+    let current = format!("{files}/{new}");
+    assert_eq!(
+        versions(&ctx, &token, &current).await,
+        [(new, true), (old, false)]
+    );
+    let (status, body) = send(
+        &ctx,
+        "POST",
+        &format!("{current}/versions/{old}/restore"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let restored = format!("{files}/{}", restored["id"].as_str().unwrap());
+    assert_eq!(content(&ctx, &token, &restored).await, b"%PDF old");
+}
+
+/// PR #139 review: a file deleted before versions were recorded is still on
+/// top in the store, so it is offered; and its content stays reachable when
+/// its name is used again.
+#[tokio::test]
+async fn a_file_deleted_before_versions_were_recorded_is_kept() {
+    let ctx = versioned(50).await;
+    let (token, files) = org_files(&ctx).await;
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    let gone = format!("{files}/{old}");
+    send(&ctx, "DELETE", &gone, &token).await;
+    forget_version(&ctx, old).await;
+
+    let (_, page) = get_json(&ctx, &format!("{gone}/versions"), &token).await;
+    assert_eq!(total(&page), 1, "{page}");
+    assert_eq!(
+        content(&ctx, &token, &format!("{gone}/versions/{old}")).await,
+        b"%PDF old"
+    );
+
+    let new = upload_pdf(&ctx, &token, &files, b"%PDF new").await;
+    assert_eq!(
+        content(&ctx, &token, &format!("{files}/{new}/versions/{old}")).await,
+        b"%PDF old"
+    );
+}
+
+/// An upload whose bytes arrive when the test says so.
+struct HeldBack(
+    Option<tokio::sync::oneshot::Receiver<()>>,
+    Option<&'static [u8]>,
+);
+
+impl lied::storage::ChunkSource for HeldBack {
+    async fn next_chunk(&mut self) -> Result<Option<bytes::Bytes>, lied::storage::StorageError> {
+        if let Some(go) = self.0.take() {
+            go.await.unwrap();
+        }
+        Ok(self.1.take().map(bytes::Bytes::from_static))
+    }
+}
+
+/// PR #139 review: a slow upload that finishes after a restore took its place
+/// must not bury the restored content.
+#[tokio::test]
+async fn a_restore_during_a_slow_upload_keeps_its_content() {
+    let ctx = versioned(50).await;
+    let (token, files) = org_files(&ctx).await;
+    let first = upload_pdf(&ctx, &token, &files, b"%PDF first").await;
+    let second = replace_pdf(&ctx, &token, &format!("{files}/{first}"), b"%PDF second").await;
+
+    let old = lied::domain::file::find_by_id(&ctx.pool, second)
+        .await
+        .unwrap()
+        .unwrap();
+    let (go, wait) = tokio::sync::oneshot::channel();
+    let slow = lied::file_service::store_replacement(
+        &ctx.state,
+        &old,
+        "application/pdf",
+        None,
+        HeldBack(Some(wait), Some(b"%PDF slow")),
+    );
+    let during = async {
+        // The slow upload's row is live once the second file's is not.
+        while lied::domain::file::find_by_id(&ctx.pool, second)
+            .await
+            .unwrap()
+            .is_some()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let (status, body) = send(
+            &ctx,
+            "POST",
+            &format!("{files}/{second}/versions/{first}/restore"),
+            &token,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        go.send(()).unwrap();
+        let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        restored["id"].as_str().unwrap().parse::<Uuid>().unwrap()
+    };
+    let (slow, restored) = tokio::join!(slow, during);
+    let slow = slow.expect("the slow upload itself is stored");
+
+    let current = format!("{files}/{restored}");
+    assert_eq!(content(&ctx, &token, &current).await, b"%PDF first");
+    assert_eq!(
+        content(
+            &ctx,
+            &token,
+            &format!("{current}/versions/{}", slow.file.id)
+        )
+        .await,
+        b"%PDF slow",
+        "what the slow upload stored is a version"
+    );
+}
+
+/// PR #139 review: a client that goes away mid-restore does not leave it half
+/// done.
+#[tokio::test]
+async fn a_restore_finishes_without_its_client() {
+    let ctx = versioned(50).await;
+    let (token, files) = org_files(&ctx).await;
+    let old = upload_pdf(&ctx, &token, &files, b"%PDF old").await;
+    let new = replace_pdf(&ctx, &token, &format!("{files}/{old}"), b"%PDF new").await;
+    let live = lied::domain::file::find_by_id(&ctx.pool, new)
+        .await
+        .unwrap()
+        .unwrap();
+    let by = lied::domain::audit_log::AuditContext {
+        actor_user_id: None,
+        org_id: None,
+        request_id: None,
+    };
+    // Polled once, then dropped, as the server does with a closed connection.
+    tokio::select! {
+        biased;
+        _ = lied::file_history::restore(&ctx.state, &live, old, by) => panic!("finished at once"),
+        () = std::future::ready(()) => {}
+    }
+    let waited = std::time::Instant::now();
+    while audit_count(&ctx.pool, "file.restore_version").await == 0 {
+        assert!(
+            waited.elapsed().as_secs() < 20,
+            "the restore never finished"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let restored: Uuid = sqlx::query_scalar("SELECT id FROM file WHERE deleted_at IS NULL")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        content(&ctx, &token, &format!("{files}/{restored}")).await,
+        b"%PDF old"
+    );
+}
+
+/// PR #139 review: a deleted voice's slug can be reused, and both then share
+/// storage keys. When the old voice is back, its file's history says that its
+/// content was stored over, and restoring it repairs it.
+#[tokio::test]
+async fn a_live_file_whose_content_was_stored_over_can_be_repaired() {
+    let ctx = versioned(50).await;
+    let (token, files) = org_files(&ctx).await;
+    let id = upload_pdf(&ctx, &token, &files, b"%PDF mine").await;
+    let key: String =
+        sqlx::query_scalar("SELECT payload->>'key' FROM audit_log WHERE target_id = $1")
+            .bind(id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    lied::storage::upload_bytes(
+        &ctx.state.s3,
+        &ctx.state.config.s3_bucket,
+        &key,
+        "application/pdf",
+        1024,
+        bytes::Bytes::from_static(b"%PDF other"),
+    )
+    .await
+    .unwrap();
+
+    let uri = format!("{files}/{id}");
+    let (_, page) = get_json(&ctx, &format!("{uri}/versions"), &token).await;
+    assert_eq!(page["items"][0]["isCurrent"], true);
+    assert!(page["items"][0]["expiresAt"].is_string(), "{page}");
+    let (status, body) = send(
+        &ctx,
+        "POST",
+        &format!("{uri}/versions/{id}/restore"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let restored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let restored = format!("{files}/{}", restored["id"].as_str().unwrap());
+    assert_eq!(content(&ctx, &token, &restored).await, b"%PDF mine");
+}

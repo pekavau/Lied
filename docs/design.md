@@ -285,7 +285,7 @@ tree, `/healthz`, `/readyz`, `/metrics`, serves operators.
 |---|---|---|---|---|
 | Manage members & roles | ✓ | | | |
 | Org settings | ✓ | | | |
-| Upload/edit arrangements & files | ✓ | ✓ | | |
+| Upload/edit arrangements & files; read and restore older file versions | ✓ | ✓ | | |
 | Manage tags | ✓ | ✓ | | |
 | Create/edit Works (instance-wide; staff in any org, edits by the creator) | ✓ | ✓ | ✓ | |
 | Build/edit collections | ✓ | ✓ | ✓ | |
@@ -376,7 +376,7 @@ where fields are wire names (`sort=createdAt:desc`, `filter[status]=active`).
   would look like "nothing was excluded" while returning the unfiltered list.
   The same filter given twice is a 400 too, as a repeated `limit` is.
 - **Every paginated list sorts** (#126): files sort by `createdAt` and `name`
-  and filter by `format`; instruments sort by `displayName`, `key`, `family`
+  and filter by `format`; a file's versions sort by `createdAt`; instruments sort by `displayName`, `key`, `family`
   and filter by `family`; an item's assignments sort by `createdAt` and
   filter by `userId` and `voiceId`. A filter on a closed set (`format`,
   `family`) refuses a value outside it.
@@ -981,6 +981,7 @@ One stored representation of a full score or a voice, in one format.
 | `mime_type` | text | The precise IANA type (`image/png`, …). |
 | `derived_from_file_id` | FK to File, nullable | Set on a converted file; a file without it is a source. |
 | `conversion_quality` | text, nullable | `clean`, `omr` or `manual`; null unless derived. |
+| `storage_version_id` | text, nullable | The object version holding this file's bytes (#117; see *Lifecycle, existence, audit*). Internal: not on `/v1`. |
 
 Audit fields, soft-deletable. Unique on `(arrangement_id, voice_id, name,
 format)`. The object-storage key is **derived** from the entity tree, never
@@ -1291,7 +1292,14 @@ Attaching and detaching are real inserts and deletes.
 - **Instruments are a controlled vocabulary.** Instance-wide `Instrument` table seeded on first migration with ~150 standard instruments (IMSLP/MuseScore canonical list). `VoiceInstrument.instrument_id`, `Membership.instrument_ids`, and `Membership.principal_instrument_ids` all reference `Instrument` by FK / FK-array. Free text was rejected because the coverage check (a voice's instruments ∩ `Membership.principal_instrument_ids`) requires reliable equality; a hard-coded enum was rejected because non-Western and historical instruments would need code releases. **Permissions:** adding or editing an Instrument *(not yet built)* requires `User.is_system_admin = true` (the entity is instance-wide; per-org users shouldn't be able to inject vocabulary that affects every org). Reading the Instrument list is open to any authenticated user.
 
 #### Lifecycle, existence, audit
-- **DB is source of truth for existence; bucket versioning is content history only.** Setting `deleted_at` hides a row from REST, WebDAV, and search; the stored object remains. Undelete clears `deleted_at` — no storage operation. **Versioning is on** (#59): startup enables it on the bucket, so overwriting an object (a replaced part, an app saving over a personal annotation) or deleting one keeps the previous content as a noncurrent version, and a lifecycle rule expires noncurrent versions `LIED_S3_VERSION_RETENTION_DAYS` (default 30; `0` keeps them forever) after they were superseded. Lied owns the bucket's lifecycle configuration and rewrites it on every start. Nothing in Lied reads the versions yet: `File` rows do not record their object version id, so recovery is an operator task with an S3 client; recording the version and a history/restore endpoint and console view are #117. Hard delete (admin-only) *(not yet built)* removes both the DB row and all object versions. Version history is never surfaced via WebDAV. File undelete is *(console only)*; the other soft-deleted entities have a `/v1` `…/undelete`.
+- **DB is source of truth for existence; bucket versioning is content history only.** Setting `deleted_at` hides a row from REST, WebDAV, and search; the stored object remains. Undelete clears `deleted_at` — no storage operation. **Versioning is on** (#59): startup enables it on the bucket, so overwriting an object (a replaced part, an app saving over a personal annotation) or deleting one keeps the previous content as a noncurrent version, and a lifecycle rule expires noncurrent versions `LIED_S3_VERSION_RETENTION_DAYS` (default 30; `0` keeps them forever) after they were superseded. Lied owns the bucket's lifecycle configuration and rewrites it on every start. Reading and restoring those versions: *File versions* below. Hard delete (admin-only) *(not yet built)* removes both the DB row and all object versions. Version history is never surfaced via WebDAV. File undelete is *(console only)*, but `/v1` brings a deleted file back through its versions; the other soft-deleted entities have a `/v1` `…/undelete`.
+- **File versions** (#117). A **version** is a `File` row together with the object version that holds its bytes (`File.storage_version_id`, recorded by every upload path). Editors (owner, archivist) list, read and restore them: `GET …/files/{fileId}/versions`, `GET …/versions/{versionId}`, `POST …/versions/{versionId}/restore`, and the console's *Versions* screen.
+  - The history is a **slot's**: every file ever stored under one `(arrangement, voice, name, format)`. `{fileId}` may be any of them, a deleted one included; `{versionId}` is the version's own `File` id. Object version ids are never exposed.
+  - **Only what can be restored is listed.** Rows and store are joined on every read, because the store expires versions on its own schedule. A version past `LIED_S3_VERSION_RETENTION_DAYS` is left out even if the store has not cleaned it up yet; each version says when it ends (`expiresAt`).
+  - **A restore is a replacement**, not a rewind: a new `File` row, the old content copied on top server-side, audited as `file.restore_version`. What was current becomes a version, so a restore can be undone. Restoring a deleted file counts against `LIED_MAX_FILES_PER_VOICE`.
+  - A file with no recorded version (stored before #117), or one the store does not know (a bucket rebuilt from a backup, where every object gets a new version), has it recorded at the moment it is replaced or deleted, or, if it was deleted before, when its name is used again; until then a deleted file is listed with the content still on top. Content already superseded by then stays out of reach of Lied. Objects older than the bucket's versioning (#59) have the version id `null` and count like any other.
+  - **Overlapping writes.** The rows decide which file is live; a write's bytes can land after another write took its row out of use. So every write, once its version is recorded, checks that the live file's version is on top and copies it back if not. A restore runs in its own task, so a client that goes away cannot leave it half done.
+  - Personal annotations and the private library have no `File` row and no version screen *(not yet built)*; the store keeps their old versions all the same.
 - **Soft delete** via `deleted_at` on Arrangement, Voice, File, Collection, CollectionItem, Tag.
 - **Soft-delete cascade: hide-with-references.** A soft-delete sets `deleted_at` on the targeted entity only — never on its descendants. Queries that join parent → child filter `WHERE parent.deleted_at IS NULL AND child.deleted_at IS NULL`, so a soft-deleted parent makes its subtree invisible *through it* without changing the children's own state. Undelete just clears the parent's `deleted_at` and the subtree reappears automatically. CollectionItems / PartAssignments that reference a soft-deleted target remain in the collection but render as "[removed]" with the slug shown — broken references are surfaced, not silently dropped. Soft-cascade and block-on-references were both rejected: soft-cascade makes undelete ambiguous (was the child already deleted before, or only by cascade?); block-on-references creates bad UX ("can't delete until you remove from 7 collections").
 - **Audit fields.** `created_at`, `updated_at`, `created_by` (user FK, nullable for system) on Arrangement, Voice, File, Collection, CollectionItem, GlobalAnnotation.

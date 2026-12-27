@@ -133,9 +133,15 @@ const EXPECTED_PATHS: &[&str] = &[
     // Full-score files
     "/v1/orgs/{orgId}/arrangements/{arrangementId}/files",
     "/v1/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions/{versionId}",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions/{versionId}/restore",
     // Voice files
     "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files",
     "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions/{versionId}",
+    "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions/{versionId}/restore",
     // Collections
     "/v1/orgs/{orgId}/collections",
     "/v1/orgs/{orgId}/collections/{collectionId}",
@@ -760,6 +766,7 @@ fn sort_and_filter_docs_match_the_allowlists() {
         access, arrangement, collection, file, global_annotation, instrument, membership,
         organization, part_assignment, tag, user, voice, work,
     };
+    use lied::file_history;
     type Sort = &'static [(&'static str, &'static str)];
     type Filter = &'static [&'static str];
     type Default = (&'static str, lied::listing::SortDirection);
@@ -841,6 +848,18 @@ fn sort_and_filter_docs_match_the_allowlists() {
             file::SORT_ALLOWLIST,
             file::FILTER_ALLOWLIST,
             file::DEFAULT_SORT,
+        ),
+        (
+            "/v1/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions",
+            file_history::SORT_ALLOWLIST,
+            &[],
+            file_history::DEFAULT_SORT,
+        ),
+        (
+            "/v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions",
+            file_history::SORT_ALLOWLIST,
+            &[],
+            file_history::DEFAULT_SORT,
         ),
         (
             "/v1/orgs/{orgId}/collections/{collectionId}/items/{itemId}/assignments",
