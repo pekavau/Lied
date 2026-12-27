@@ -17,6 +17,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_sdk_s3::Client as S3Client;
 use bytes::{Bytes, BytesMut};
+use chrono::{DateTime, Utc};
 
 /// S3 requires every part except the last to be at least 5 MiB. We flush at
 /// 8 MiB so the buffered-in-memory ceiling per upload is ~8 MiB regardless of
@@ -168,8 +169,24 @@ pub trait ChunkSource {
     async fn next_chunk(&mut self) -> Result<Option<Bytes>, StorageError>;
 }
 
+/// An object that was stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub bytes: u64,
+    /// The version the store gave this content; `None` on a bucket without
+    /// versioning.
+    pub version_id: Option<String>,
+}
+
+/// A real version id. A bucket without versioning reports none, or the
+/// literal `null`, which names whatever was written last.
+fn real_version(id: Option<&str>) -> Option<String> {
+    id.filter(|id| !id.is_empty() && *id != "null")
+        .map(str::to_string)
+}
+
 /// Stream `source` to `bucket/key`, enforcing `max_bytes`, through an
-/// [`ObjectWriter`]. Returns the total number of bytes written. On any error
+/// [`ObjectWriter`]. Returns what was written. On any error
 /// (including exceeding `max_bytes`) a started multipart upload is aborted so
 /// no partial object is left behind.
 pub async fn upload_streaming<S: ChunkSource>(
@@ -179,7 +196,7 @@ pub async fn upload_streaming<S: ChunkSource>(
     content_type: &str,
     max_bytes: u64,
     mut source: S,
-) -> Result<u64, StorageError> {
+) -> Result<Written, StorageError> {
     let mut writer = ObjectWriter::new(s3, bucket, key, content_type, max_bytes);
     loop {
         match source.next_chunk().await {
@@ -292,11 +309,12 @@ impl ObjectWriter {
         Ok(())
     }
 
-    /// Make the object visible at its key. Returns the bytes written.
-    pub async fn finish(mut self) -> Result<u64, StorageError> {
+    /// Make the object visible at its key.
+    pub async fn finish(mut self) -> Result<Written, StorageError> {
         let last = std::mem::take(&mut self.buf).freeze();
         if self.multipart.is_none() {
-            self.s3
+            let out = self
+                .s3
                 .put_object()
                 .bucket(&self.bucket)
                 .key(&self.key)
@@ -305,7 +323,10 @@ impl ObjectWriter {
                 .send()
                 .await
                 .map_err(|e| StorageError::S3(format!("put_object: {e}")))?;
-            return Ok(self.total);
+            return Ok(Written {
+                bytes: self.total,
+                version_id: real_version(out.version_id()),
+            });
         }
         // A multipart upload's last part may be empty only if it is the only
         // one; ours has at least one full part already, so skip an empty tail.
@@ -331,11 +352,16 @@ impl ObjectWriter {
             )
             .send()
             .await;
-        if let Err(e) = completed {
-            abort_upload(&self.s3, &self.bucket, &self.key, &upload_id).await;
-            return Err(StorageError::S3(format!("complete_multipart_upload: {e}")));
+        match completed {
+            Ok(out) => Ok(Written {
+                bytes: self.total,
+                version_id: real_version(out.version_id()),
+            }),
+            Err(e) => {
+                abort_upload(&self.s3, &self.bucket, &self.key, &upload_id).await;
+                Err(StorageError::S3(format!("complete_multipart_upload: {e}")))
+            }
         }
-        Ok(self.total)
     }
 
     /// Give up: abort a started multipart upload. Nothing becomes visible.
@@ -453,7 +479,7 @@ pub struct ObjectStream {
     pub content_type: Option<String>,
 }
 
-/// Fetch `bucket/key`, optionally honoring an HTTP `Range` header value
+/// Fetch the current object at `bucket/key`, optionally honoring an HTTP `Range` header value
 /// (e.g. `bytes=0-1023`). The returned [`ObjectStream::body`] streams without
 /// buffering the whole object.
 pub async fn get_object(
@@ -462,7 +488,24 @@ pub async fn get_object(
     key: &str,
     range: Option<&str>,
 ) -> Result<ObjectStream, StorageError> {
-    let mut req = s3.get_object().bucket(bucket).key(key);
+    get_object_version(s3, bucket, key, None, range).await
+}
+
+/// As [`get_object`], but one particular version of the object when
+/// `version_id` is given (#117). A version the store no longer holds is
+/// [`StorageError::NotFound`].
+pub async fn get_object_version(
+    s3: &S3Client,
+    bucket: &str,
+    key: &str,
+    version_id: Option<&str>,
+    range: Option<&str>,
+) -> Result<ObjectStream, StorageError> {
+    let mut req = s3
+        .get_object()
+        .bucket(bucket)
+        .key(key)
+        .set_version_id(version_id.map(str::to_string));
     if let Some(r) = range {
         req = req.range(r);
     }
@@ -474,7 +517,7 @@ pub async fn get_object(
         // before consuming the error into the service variant.
         let code = e.code().map(str::to_string);
         let svc = e.into_service_error();
-        if svc.is_no_such_key() {
+        if svc.is_no_such_key() || code.as_deref() == Some("NoSuchVersion") {
             StorageError::NotFound
         } else if code.as_deref() == Some("InvalidRange") {
             StorageError::InvalidRange
@@ -495,6 +538,7 @@ pub async fn get_object(
 pub struct ObjectHead {
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub version_id: Option<String>,
 }
 
 /// `HeadObject` for size + last-modified, used to fill WebDAV
@@ -520,6 +564,7 @@ pub async fn head_object(
         })?;
     Ok(ObjectHead {
         size: out.content_length().unwrap_or(0).max(0) as u64,
+        version_id: real_version(out.version_id()),
         modified: out.last_modified().and_then(|d| {
             let secs = d.secs();
             if secs < 0 {
@@ -529,6 +574,42 @@ pub async fn head_object(
             }
         }),
     })
+}
+
+/// The version id of an object stored before its bucket was versioned. Once
+/// versioning is on it names exactly that content, for good.
+pub const PRE_VERSIONING: &str = "null";
+
+/// The id of the version on top at `key`, if the bucket keeps versions.
+pub async fn top_version(
+    s3: &S3Client,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<String>, StorageError> {
+    if let Some(id) = head_object(s3, bucket, key).await?.version_id {
+        return Ok(Some(id));
+    }
+    // No real id: either the object is older than the bucket's versioning
+    // (#59), or there is no versioning and the next write destroys it.
+    let versioning = s3
+        .get_bucket_versioning()
+        .bucket(bucket)
+        .send()
+        .await
+        .map_err(|e| StorageError::S3(format!("get_bucket_versioning: {e}")))?;
+    let enabled = versioning.status() == Some(&aws_sdk_s3::types::BucketVersioningStatus::Enabled);
+    Ok(enabled.then(|| PRE_VERSIONING.to_string()))
+}
+
+/// Whether the store holds this version of `key`. Any failure counts as no.
+pub async fn has_version(s3: &S3Client, bucket: &str, key: &str, version_id: &str) -> bool {
+    s3.head_object()
+        .bucket(bucket)
+        .key(key)
+        .version_id(version_id)
+        .send()
+        .await
+        .is_ok()
 }
 
 /// A single object in a directory listing.
@@ -621,7 +702,7 @@ pub async fn upload_bytes(
     content_type: &str,
     max_bytes: u64,
     data: Bytes,
-) -> Result<u64, StorageError> {
+) -> Result<Written, StorageError> {
     struct Once(Option<Bytes>);
     impl ChunkSource for Once {
         async fn next_chunk(&mut self) -> Result<Option<Bytes>, StorageError> {
@@ -663,6 +744,140 @@ pub async fn copy_object(
             StorageError::S3(format!("copy_object: {svc}"))
         })?;
     Ok(())
+}
+
+/// Make an older version of `key` the current content again (server side; no
+/// bytes pass through Lied). The copy is a new version of its own, so nothing
+/// is lost: what was current becomes an older version in turn.
+///
+/// The metadata is written anew (`content_type`) rather than carried over,
+/// because S3 refuses to copy an object onto itself unchanged, and the
+/// version restored after a delete can be the one already on top.
+pub async fn restore_version(
+    s3: &S3Client,
+    bucket: &str,
+    key: &str,
+    version_id: &str,
+    content_type: &str,
+) -> Result<Option<String>, StorageError> {
+    let out = s3
+        .copy_object()
+        .bucket(bucket)
+        .copy_source(format!(
+            "{bucket}/{}?versionId={}",
+            encode_key(key),
+            encode_key(version_id)
+        ))
+        .key(key)
+        .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
+        .content_type(content_type)
+        .send()
+        .await
+        .map_err(|e| {
+            StorageError::S3(format!(
+                "copy_object (version): {}",
+                aws_sdk_s3::error::DisplayErrorContext(&e)
+            ))
+        })?;
+    Ok(real_version(out.version_id()))
+}
+
+/// One version of an object that the store still holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldVersion {
+    pub version_id: String,
+    pub size: u64,
+    /// When newer content (or a delete) took its place; `None` while it is
+    /// the current content.
+    pub superseded_at: Option<DateTime<Utc>>,
+}
+
+/// One line of a version listing.
+struct VersionEntry {
+    written: DateTime<Utc>,
+    current: bool,
+    /// Version id and size; `None` for a delete marker.
+    content: Option<(String, u64)>,
+}
+
+/// The versions of exactly `key` that the store holds, delete markers left
+/// out.
+pub async fn list_versions(
+    s3: &S3Client,
+    bucket: &str,
+    key: &str,
+) -> Result<Vec<HeldVersion>, StorageError> {
+    let mut entries = Vec::new();
+    let (mut key_marker, mut version_marker) = (None::<String>, None::<String>);
+    let at = |d: Option<&aws_sdk_s3::primitives::DateTime>| {
+        d.and_then(|d| DateTime::from_timestamp(d.secs(), d.subsec_nanos()))
+            .unwrap_or_default()
+    };
+    loop {
+        // The API filters by prefix only, so `a.pdf` also yields `a.pdf.pdf`.
+        let out = s3
+            .list_object_versions()
+            .bucket(bucket)
+            .prefix(key)
+            .set_key_marker(key_marker.take())
+            .set_version_id_marker(version_marker.take())
+            .send()
+            .await
+            .map_err(|e| StorageError::S3(format!("list_object_versions: {e}")))?;
+        for v in out.versions().iter().filter(|v| v.key() == Some(key)) {
+            if let Some(id) = v.version_id().filter(|id| !id.is_empty()) {
+                entries.push(VersionEntry {
+                    written: at(v.last_modified()),
+                    current: v.is_latest() == Some(true),
+                    content: Some((id.to_string(), v.size().unwrap_or(0).max(0) as u64)),
+                });
+            }
+        }
+        for m in out.delete_markers().iter().filter(|m| m.key() == Some(key)) {
+            entries.push(VersionEntry {
+                written: at(m.last_modified()),
+                current: m.is_latest() == Some(true),
+                content: None,
+            });
+        }
+        // Keys come in order and `key` is the first with this prefix, so once
+        // the listing has moved on to another key there is nothing left.
+        if out.is_truncated() != Some(true) || out.next_key_marker() != Some(key) {
+            break;
+        }
+        key_marker = out.next_key_marker().map(str::to_string);
+        version_marker = out.next_version_id_marker().map(str::to_string);
+    }
+    Ok(held_versions(entries))
+}
+
+/// Work out when each version was superseded: when the next newer entry was
+/// written. Two entries written within the clock's resolution cannot be told
+/// apart; the earlier time is assumed, which can only shorten the window.
+fn held_versions(entries: Vec<VersionEntry>) -> Vec<HeldVersion> {
+    let times: Vec<DateTime<Utc>> = entries.iter().map(|e| e.written).collect();
+    entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            let (version_id, size) = entry.content?;
+            let written = entry.written;
+            let superseded_at = (!entry.current).then(|| {
+                times
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, at)| *j != i && **at >= written)
+                    .map(|(_, at)| *at)
+                    .min()
+                    .unwrap_or(written)
+            });
+            Some(HeldVersion {
+                version_id,
+                size,
+                superseded_at,
+            })
+        })
+        .collect()
 }
 
 /// Every object key under `prefix`, recursively (no delimiter), including a
@@ -716,7 +931,44 @@ fn encode_key(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_key;
+    use super::{encode_key, held_versions, HeldVersion, VersionEntry};
+    use chrono::{DateTime, Utc};
+
+    fn at(secs: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, 0).unwrap()
+    }
+
+    #[test]
+    fn a_version_is_superseded_when_the_next_one_is_written() {
+        let entry = |secs, current, id: Option<&str>| VersionEntry {
+            written: at(secs),
+            current,
+            content: id.map(|id| (id.to_string(), 1)),
+        };
+        let held = held_versions(vec![
+            entry(300, true, Some("c")),
+            entry(200, false, None), // a delete marker
+            entry(100, false, Some("a")),
+            // Written in the same second as "a".
+            entry(100, false, Some("b")),
+        ]);
+        let expect = |id: &str, superseded_at| HeldVersion {
+            version_id: id.to_string(),
+            size: 1,
+            superseded_at,
+        };
+        assert_eq!(
+            held,
+            [
+                expect("c", None),
+                expect("a", Some(at(100))),
+                expect("b", Some(at(100))),
+            ]
+        );
+        // A delete ends a version's time as current, too.
+        let held = held_versions(vec![entry(200, true, None), entry(100, false, Some("a"))]);
+        assert_eq!(held, [expect("a", Some(at(200)))]);
+    }
 
     #[test]
     fn copy_source_keys_are_percent_encoded_except_slashes() {

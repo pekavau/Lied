@@ -1265,14 +1265,16 @@ async fn commit_write(
                 conversion_quality: None,
                 created_by: Some(fs.user_id),
             };
-            let (action, written) = match &existing {
+            file_service::keep_versions_before(&fs.state, existing.as_ref(), &new).await;
+            let (action, written, row) = match &existing {
                 Some(old) => match file::replace(&fs.state.db, old.id, new_id, new).await {
-                    Ok(_) => (
+                    Ok(row) => (
                         "file.replace",
                         file_service::UnstoredWrite::Replaced {
                             old_id: old.id,
                             new_id,
                         },
+                        row,
                     ),
                     Err(_) => {
                         writer.abort().await;
@@ -1287,9 +1289,10 @@ async fn commit_write(
                 )
                 .await
                 {
-                    Ok(_) => (
+                    Ok(row) => (
                         "file.create",
                         file_service::UnstoredWrite::Created { id: new_id },
+                        row,
                     ),
                     Err(e) => {
                         writer.abort().await;
@@ -1302,9 +1305,14 @@ async fn commit_write(
                 },
             };
 
-            if let Err(e) = writer.finish().await {
-                file_service::undo_unstored_write(&fs.state.db, written, key).await;
-                return Err(map_storage_write(e));
+            match writer.finish().await {
+                Ok(stored) => {
+                    file_service::record_version(&fs.state, &row, &stored).await;
+                }
+                Err(e) => {
+                    file_service::undo_unstored_write(&fs.state.db, written, key).await;
+                    return Err(map_storage_write(e));
+                }
             }
             audit(
                 &fs.state.db,
@@ -1707,7 +1715,7 @@ impl LiedFs {
             .map_err(db_err)?
             .ok_or(FsError::NotFound)?;
         // Soft-delete (MinIO object retained per docs/design.md).
-        file::soft_delete(&self.state.db, row.id)
+        file_service::delete(&self.state, &row)
             .await
             .map_err(db_err)?;
         audit(

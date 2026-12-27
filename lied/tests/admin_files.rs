@@ -1354,3 +1354,100 @@ async fn a_full_voice_refuses_new_files_but_not_replacements() {
     assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
     assert!(body_text(response).await.contains("maximum of 2 files"));
 }
+
+/// #117: the versions screen lists what is still kept and restores it. A
+/// replaced file offers its versions instead of a Restore that could only be
+/// refused.
+#[tokio::test]
+async fn the_versions_screen_restores_replaced_content() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    storage::ensure_versioning(&ctx.state.s3, &ctx.state.config.s3_bucket, 30)
+        .await
+        .expect("versioning on");
+    let fx = seed(&ctx.state).await;
+    let browser = Browser::login(&ctx.app, "arch").await;
+    let arrangement = format!("/admin/orgs/{}/arrangements/{}", fx.org_id, fx.arr_id);
+
+    for (files_url, voice) in [
+        (format!("{arrangement}/files"), None),
+        (
+            format!("{arrangement}/voices/{}/files", fx.voice_id),
+            Some(fx.voice_id),
+        ),
+    ] {
+        upload(&ctx.app, &browser, &files_url, "part.pdf").await;
+        let live = || async {
+            let (files, _) = file::list(&ctx.pool, fx.arr_id, voice, 50, 0)
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 1);
+            files[0].id
+        };
+        let original = live().await;
+        let (_, html) = load_page(&ctx.app, &browser, &files_url).await;
+        let token = upload_csrf(&html);
+        let response = ctx
+            .app
+            .clone()
+            .oneshot(browser.post_file(
+                &format!("{files_url}/{original}/replace?csrf={token}"),
+                "part.pdf",
+                "application/pdf",
+                PDF_V2,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+        let replacement = live().await;
+
+        let (_, html) = load_page(&ctx.app, &browser, &files_url).await;
+        assert!(html.contains(&format!("{files_url}/{original}/versions")));
+        assert!(!html.contains(&format!("{files_url}/{original}/undelete")));
+
+        let versions_url = format!("{files_url}/{replacement}/versions");
+        let (status, html) = load_page(&ctx.app, &browser, &versions_url).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(html.contains("kept for 30 days"), "{html}");
+        let restore = format!("{versions_url}/{original}/restore");
+        assert!(html.contains(&restore), "{html}");
+        assert!(
+            !html.contains(&format!("{versions_url}/{replacement}/restore")),
+            "the current file has nothing to restore"
+        );
+        let token = form_csrf(&html);
+        let form = format!("csrf_token={token}");
+        let response = ctx
+            .app
+            .clone()
+            .oneshot(browser.post_form(&restore, form.clone()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+        let payload = latest_audit_payload(&ctx.pool, "file.restore_version").await;
+        assert_eq!(payload["restoredFrom"], original.to_string());
+        assert_eq!(payload["replaced"], replacement.to_string());
+        let object = storage::get_object(
+            &ctx.state.s3,
+            &ctx.state.config.s3_bucket,
+            payload["key"].as_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        let bytes = object.body.collect().await.unwrap().into_bytes();
+        assert_eq!(bytes, PDF);
+
+        // Conductors read the files, but do not bring content back.
+        let conductor = Browser::login(&ctx.app, "cond").await;
+        let (status, _) = load_page(&ctx.app, &conductor, &versions_url).await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+        let token = session_csrf(&ctx.app, &conductor, &files_url).await;
+        let response = ctx
+            .app
+            .clone()
+            .oneshot(conductor.post_form(&restore, format!("csrf_token={token}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    }
+}

@@ -2146,3 +2146,84 @@ async fn a_system_admin_acts_as_owner_over_webdav() {
         [404, 404]
     );
 }
+
+/// #117: a WebDAV PUT records the object version like any upload — for a
+/// small file and for one stored in parts — so what it overwrites, and what
+/// it wrote, can be restored.
+#[tokio::test]
+async fn webdav_puts_record_the_object_version() {
+    let ctx = Ctx::new().await;
+    lied::storage::ensure_versioning(&ctx.s3, &ctx.bucket, 30)
+        .await
+        .expect("versioning on");
+    let org = seed_org(&ctx.pool, "acme").await;
+    let arr = seed_arr(&ctx.pool, org, "bolero").await;
+    seed_voice(&ctx.pool, arr, "flute-1").await;
+    let arch = seed_user(&ctx.pool, org, "arch", Some("archivist")).await;
+    let uri = "/orgs/acme/arrangements/bolero/voices/flute-1/part.pdf";
+
+    let contents = [
+        b"small".to_vec(),
+        pattern(lied::storage::UPLOAD_PART_SIZE + 1),
+        b"last".to_vec(),
+    ];
+    for content in &contents {
+        let (status, _) = send(
+            &ctx.app,
+            request("PUT", uri, &basic(&arch), content.clone()),
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+    }
+    let recorded: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT storage_version_id FROM file ORDER BY created_at, id")
+            .fetch_all(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded.len(), contents.len());
+    for (version, content) in recorded.iter().zip(&contents) {
+        let object = lied::storage::get_object_version(
+            &ctx.s3,
+            &ctx.bucket,
+            &uri[1..],
+            Some(version.as_deref().expect("a recorded version")),
+            None,
+        )
+        .await
+        .expect("the store holds the version");
+        let bytes = object.body.collect().await.unwrap().into_bytes();
+        assert_eq!(bytes, content);
+    }
+}
+
+/// PR #139 review: an image replaced by one of another type is kept too, even
+/// if its version was never recorded.
+#[tokio::test]
+async fn an_image_replaced_by_another_type_records_its_version() {
+    let ctx = Ctx::new().await;
+    lied::storage::ensure_versioning(&ctx.s3, &ctx.bucket, 30)
+        .await
+        .expect("versioning on");
+    let org = seed_org(&ctx.pool, "acme").await;
+    let arr = seed_arr(&ctx.pool, org, "bolero").await;
+    seed_voice(&ctx.pool, arr, "flute-1").await;
+    let arch = seed_user(&ctx.pool, org, "arch", Some("archivist")).await;
+    for name in ["cover.png", "cover.jpg"] {
+        let uri = format!("/orgs/acme/arrangements/bolero/voices/flute-1/{name}");
+        let body = name.as_bytes().to_vec();
+        let (status, _) = send(&ctx.app, request("PUT", &uri, &basic(&arch), body)).await;
+        assert!(status.is_success(), "{status}");
+        if name == "cover.png" {
+            sqlx::query("UPDATE file SET storage_version_id = NULL")
+                .execute(&ctx.pool)
+                .await
+                .unwrap();
+        }
+    }
+    let recorded: Option<String> =
+        sqlx::query_scalar("SELECT storage_version_id FROM file WHERE deleted_at IS NOT NULL")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert!(recorded.is_some());
+}

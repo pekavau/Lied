@@ -28,6 +28,7 @@ use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::membership::Role;
 use crate::domain::{arrangement, file, voice};
 use crate::error::AppError;
+use crate::file_history;
 use crate::file_service;
 use crate::listing;
 use crate::pagination::{Page, PageParams};
@@ -37,7 +38,7 @@ use crate::routes::openapi::{
 };
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
-use crate::routes::params::{ApiListQuery, ApiPath as Path};
+use crate::routes::params::{ApiListQuery, ApiPath as Path, ApiQuery as Query};
 use crate::state::AppState;
 use crate::storage::{self, StorageError};
 
@@ -55,6 +56,12 @@ pub fn router() -> OpenApiRouter<AppState> {
             replace_voice_file,
             delete_voice_file
         ))
+        .routes(routes!(list_score_file_versions))
+        .routes(routes!(download_score_file_version))
+        .routes(routes!(restore_score_file_version))
+        .routes(routes!(list_voice_file_versions))
+        .routes(routes!(download_voice_file_version))
+        .routes(routes!(restore_voice_file_version))
         // Uploads stream to MinIO with a manual byte ceiling, so the default
         // 2 MiB extractor limit must be lifted on these routes only.
         .layer(DefaultBodyLimit::disable())
@@ -421,14 +428,32 @@ async fn do_download(
         ext,
     );
 
+    stream_object(&state, &key, None, &f.mime_type, &headers).await
+}
+
+/// Stream an object (one version of it, if named) as the response body,
+/// honoring `Range`.
+async fn stream_object(
+    state: &AppState,
+    key: &str,
+    version_id: Option<&str>,
+    mime_type: &str,
+    headers: &HeaderMap,
+) -> Result<Response, AppError> {
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let obj = storage::get_object(&state.s3, &state.config.s3_bucket, &key, range.as_deref())
-        .await
-        .map_err(storage_error_to_app_error)?;
+    let obj = storage::get_object_version(
+        &state.s3,
+        &state.config.s3_bucket,
+        key,
+        version_id,
+        range.as_deref(),
+    )
+    .await
+    .map_err(storage_error_to_app_error)?;
 
     let status = if obj.content_range.is_some() {
         StatusCode::PARTIAL_CONTENT
@@ -441,7 +466,7 @@ async fn do_download(
     let mut response = Response::builder()
         .status(status)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, f.mime_type.clone());
+        .header(header::CONTENT_TYPE, mime_type);
 
     if let Some(len) = obj.content_length {
         response = response.header(header::CONTENT_LENGTH, len);
@@ -781,7 +806,8 @@ async fn do_replace(
 ///
 /// The replacement must carry the same `Content-Type` as the original. A
 /// format change requires uploading a new file instead. The MinIO object key
-/// is unchanged; MinIO versioning captures the content history.
+/// is unchanged; the overwritten content stays available for a while as a
+/// version (`…/files/{fileId}/versions`).
 #[utoipa::path(
     put,
     path = "/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}",
@@ -886,7 +912,7 @@ async fn do_delete(
         return Err(AppError::NotFound);
     }
 
-    let deleted = file::soft_delete(&state.db, file_id).await?;
+    let deleted = file_service::delete(&state, &f).await?;
     if !deleted {
         return Err(AppError::NotFound);
     }
@@ -910,8 +936,8 @@ async fn do_delete(
 
 /// Soft-delete a full-score file (owner/archivist).
 ///
-/// The MinIO object is retained; the DB row is hidden from listings. The
-/// object can be recovered via a future admin hard-delete / undelete path.
+/// The content is kept, and restoring one of the file's versions
+/// (`…/files/{fileId}/versions`) brings it back.
 #[utoipa::path(
     delete,
     path = "/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}",
@@ -975,6 +1001,427 @@ async fn delete_voice_file(
         arr_id,
         Some(voice_id),
         file_id,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Versions (#117): the older contents bucket versioning still keeps.
+// ---------------------------------------------------------------------------
+
+/// One version of a file: the current one, or older content that can still be
+/// restored.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FileVersion {
+    /// The id of the file that had this content; the version's id in the
+    /// paths below `versions`.
+    pub id: Uuid,
+    pub mime_type: String,
+    /// Bytes; `null` if the store did not say.
+    pub size: Option<u64>,
+    /// When this content was stored, and by whom.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_by: Option<Uuid>,
+    /// Whether this is the live file. None is when the file was deleted.
+    pub is_current: bool,
+    /// When the content will be given up and the version can no longer be
+    /// restored. `null` if nothing has taken its place yet, or if the server
+    /// keeps old versions forever. Set on the current file only if other
+    /// content was stored over it; restoring it then puts it right.
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl From<file_history::Version> for FileVersion {
+    fn from(v: file_history::Version) -> Self {
+        Self {
+            id: v.id,
+            mime_type: v.mime_type,
+            size: v.size,
+            created_at: v.created_at,
+            created_by: v.created_by,
+            is_current: v.is_current,
+            expires_at: v.expires_at,
+        }
+    }
+}
+
+/// `(org, arrangement, voice, file)` of a versions path; no voice for the
+/// full score.
+type FilePath = (Uuid, Uuid, Option<Uuid>, Uuid);
+
+/// The file a versions path names, removed ones included: the history of a
+/// deleted file is how it comes back. Open to whoever may replace the file.
+async fn scope_file_history(
+    state: &AppState,
+    auth: &BearerOrSession,
+    (org_id, arr_id, voice_id, file_id): FilePath,
+) -> Result<file::File, AppError> {
+    require_org_role_v1(state, auth, org_id, Role::Archivist).await?;
+    scope_arrangement(state, org_id, arr_id).await?;
+    file::find_by_id_including_deleted(&state.db, file_id)
+        .await?
+        .filter(|f| f.arrangement_id == arr_id && f.voice_id == voice_id)
+        .ok_or(AppError::NotFound)
+}
+
+async fn do_list_versions(
+    state: AppState,
+    auth: BearerOrSession,
+    path: FilePath,
+    q: ListQuery,
+) -> Result<Json<Page<FileVersion>>, AppError> {
+    let f = scope_file_history(&state, &auth, path).await?;
+    let (limit, offset) = PageParams {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .resolve(state.config.default_page_size, state.config.max_page_size);
+    let (_, direction) = listing::resolve_sort(
+        q.sort.as_deref(),
+        file_history::SORT_ALLOWLIST,
+        file_history::DEFAULT_SORT,
+    )
+    .map_err(AppError::Validation)?;
+    // What is still kept is only known after asking the store, so the page is
+    // cut here and not in SQL.
+    let mut versions = file_history::list(&state, &f)
+        .await
+        .map_err(upload_error_to_app_error)?;
+    if matches!(direction, listing::SortDirection::Asc) {
+        versions.reverse();
+    }
+    let total = i64::try_from(versions.len()).unwrap_or(i64::MAX);
+    Ok(Json(Page {
+        items: versions
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(FileVersion::from)
+            .collect(),
+        total,
+        limit,
+        offset,
+    }))
+}
+
+async fn do_download_version(
+    state: AppState,
+    auth: BearerOrSession,
+    path: FilePath,
+    version_id: Uuid,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let f = scope_file_history(&state, &auth, path).await?;
+    let version = file_history::find(&state, &f, version_id)
+        .await
+        .map_err(upload_error_to_app_error)?
+        .ok_or(AppError::NotFound)?;
+    stream_object(
+        &state,
+        &version.key,
+        version.storage_version_id.as_deref(),
+        &version.mime_type,
+        &headers,
+    )
+    .await
+}
+
+async fn do_restore_version(
+    state: AppState,
+    auth: BearerOrSession,
+    request_id: Uuid,
+    path: FilePath,
+    version_id: Uuid,
+) -> Result<Json<FileResponse>, AppError> {
+    use file_history::RestoreError;
+
+    let f = scope_file_history(&state, &auth, path).await?;
+    let by = AuditContext {
+        actor_user_id: Some(auth.user.id),
+        org_id: Some(path.0),
+        request_id: Some(request_id),
+    };
+    let restored = file_history::restore(&state, &f, version_id, by)
+        .await
+        .map_err(|err| match err {
+            RestoreError::Gone => AppError::NotFound,
+            RestoreError::AlreadyCurrent => {
+                AppError::Conflict("this version is the current file already".to_string())
+            }
+            RestoreError::Changed => AppError::Conflict(
+                "the file changed meanwhile; list its versions again".to_string(),
+            ),
+            RestoreError::Write(e) => upload_error_to_app_error(e),
+        })?;
+    Ok(Json(FileResponse::from(restored.stored.file)))
+}
+
+/// List a full-score file's versions, newest first (owner/archivist).
+///
+/// The current file and every older content that is still kept: what a
+/// replacement overwrote or a delete removed stays for
+/// `LIED_S3_VERSION_RETENTION_DAYS` (default 30), until its `expiresAt`.
+/// Versions whose content is gone are not listed.
+#[utoipa::path(
+    get,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions",
+    tag = "files",
+    summary = "List a full-score file's versions",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("limit"         = Option<u32>, Query, description = "Page size (default 50, max 200)"),
+        ("offset"        = Option<u32>, Query, description = "Page offset"),
+        ("sort"          = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending)."),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Paginated list of versions", body = Page<FileVersion>),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+    )
+)]
+async fn list_score_file_versions(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    Path((org_id, arr_id, file_id)): Path<(Uuid, Uuid, Uuid)>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Page<FileVersion>>, AppError> {
+    do_list_versions(state, auth, (org_id, arr_id, None, file_id), q).await
+}
+
+/// Download one version of a full-score file (owner/archivist), to look at it
+/// before restoring it. Supports HTTP `Range`.
+#[utoipa::path(
+    get,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions/{versionId}",
+    tag = "files",
+    summary = "Download a version of a full-score file",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("versionId"     = Uuid, Path, description = "Version ID, from the version list"),
+        ("Range"         = Option<String>, Header,
+            description = "Byte-range request (e.g. `bytes=0-1023`). Returns 206 Partial Content."),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Full file body",
+            content_type = "application/octet-stream",
+            headers(
+                ("Content-Type"   = String, description = "MIME type of the stored file"),
+                ("Accept-Ranges"  = String, description = "Always `bytes`"),
+                ("Content-Length" = u64,    description = "File size in bytes"),
+            )),
+        (status = 206, description = "Partial content (Range satisfied)",
+            content_type = "application/octet-stream",
+            headers(("Content-Range" = String, description = "Satisfied byte range"))),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+        Range416,
+    )
+)]
+async fn download_score_file_version(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    Path((org_id, arr_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    do_download_version(
+        state,
+        auth,
+        (org_id, arr_id, None, file_id),
+        version_id,
+        headers,
+    )
+    .await
+}
+
+/// Restore an older version of a full-score file (owner/archivist).
+///
+/// Works like a replacement: the old content becomes a new current file, with
+/// a new id, and the file it takes over from becomes a version in turn. A
+/// deleted file comes back the same way. `404` if the version's content is no
+/// longer kept; `409` if it is the current file already, if the file changed
+/// meanwhile, or if a deleted file would take the voice past
+/// `LIED_MAX_FILES_PER_VOICE`.
+#[utoipa::path(
+    post,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/files/{fileId}/versions/{versionId}/restore",
+    tag = "files",
+    summary = "Restore a version of a full-score file",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("versionId"     = Uuid, Path, description = "Version ID, from the version list"),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Version restored: the new current file", body = FileResponse),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+        Conflict409,
+    )
+)]
+async fn restore_score_file_version(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    RequestId(request_id): RequestId,
+    Path((org_id, arr_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Json<FileResponse>, AppError> {
+    do_restore_version(
+        state,
+        auth,
+        request_id,
+        (org_id, arr_id, None, file_id),
+        version_id,
+    )
+    .await
+}
+
+/// List a voice file's versions, newest first (owner/archivist).
+///
+/// The current file and every older content that is still kept: what a
+/// replacement overwrote or a delete removed stays for
+/// `LIED_S3_VERSION_RETENTION_DAYS` (default 30), until its `expiresAt`.
+/// Versions whose content is gone are not listed.
+#[utoipa::path(
+    get,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions",
+    tag = "files",
+    summary = "List a voice file's versions",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("voiceId"       = Uuid, Path, description = "Voice ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("limit"         = Option<u32>, Query, description = "Page size (default 50, max 200)"),
+        ("offset"        = Option<u32>, Query, description = "Page offset"),
+        ("sort"          = Option<String>, Query,
+            description = "Sort as `field`, `field:asc` or `field:desc` (a bare field sorts ascending). Allowed fields: `createdAt` (default, descending)."),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Paginated list of versions", body = Page<FileVersion>),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+    )
+)]
+async fn list_voice_file_versions(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    Path((org_id, arr_id, voice_id, file_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Page<FileVersion>>, AppError> {
+    do_list_versions(state, auth, (org_id, arr_id, Some(voice_id), file_id), q).await
+}
+
+/// Download one version of a voice file (owner/archivist), to look at it
+/// before restoring it. Supports HTTP `Range`.
+#[utoipa::path(
+    get,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions/{versionId}",
+    tag = "files",
+    summary = "Download a version of a voice file",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("voiceId"       = Uuid, Path, description = "Voice ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("versionId"     = Uuid, Path, description = "Version ID, from the version list"),
+        ("Range"         = Option<String>, Header,
+            description = "Byte-range request (e.g. `bytes=0-1023`). Returns 206 Partial Content."),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Full file body",
+            content_type = "application/octet-stream",
+            headers(
+                ("Content-Type"   = String, description = "MIME type of the stored file"),
+                ("Accept-Ranges"  = String, description = "Always `bytes`"),
+                ("Content-Length" = u64,    description = "File size in bytes"),
+            )),
+        (status = 206, description = "Partial content (Range satisfied)",
+            content_type = "application/octet-stream",
+            headers(("Content-Range" = String, description = "Satisfied byte range"))),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+        Range416,
+    )
+)]
+async fn download_voice_file_version(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    Path((org_id, arr_id, voice_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    do_download_version(
+        state,
+        auth,
+        (org_id, arr_id, Some(voice_id), file_id),
+        version_id,
+        headers,
+    )
+    .await
+}
+
+/// Restore an older version of a voice file (owner/archivist).
+///
+/// Works like a replacement: the old content becomes a new current file, with
+/// a new id, and the file it takes over from becomes a version in turn. A
+/// deleted file comes back the same way. `404` if the version's content is no
+/// longer kept; `409` if it is the current file already, if the file changed
+/// meanwhile, or if a deleted file would take the voice past
+/// `LIED_MAX_FILES_PER_VOICE`.
+#[utoipa::path(
+    post,
+    path = "/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId}/versions/{versionId}/restore",
+    tag = "files",
+    summary = "Restore a version of a voice file",
+    params(
+        ("orgId"         = Uuid, Path, description = "Organization ID"),
+        ("arrangementId" = Uuid, Path, description = "Arrangement ID"),
+        ("voiceId"       = Uuid, Path, description = "Voice ID"),
+        ("fileId"        = Uuid, Path, description = "File ID: the current file, one it replaced, or a deleted one"),
+        ("versionId"     = Uuid, Path, description = "Version ID, from the version list"),
+    ),
+    security(("bearer" = []), ("session" = [])),
+    responses(
+        (status = 200, description = "Version restored: the new current file", body = FileResponse),
+        CommonErrors,
+        Validation400,
+        Forbidden403,
+        NotFound404,
+        Conflict409,
+    )
+)]
+async fn restore_voice_file_version(
+    auth: BearerOrSession,
+    State(state): State<AppState>,
+    RequestId(request_id): RequestId,
+    Path((org_id, arr_id, voice_id, file_id, version_id)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Json<FileResponse>, AppError> {
+    do_restore_version(
+        state,
+        auth,
+        request_id,
+        (org_id, arr_id, Some(voice_id), file_id),
+        version_id,
     )
     .await
 }

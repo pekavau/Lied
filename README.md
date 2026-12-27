@@ -50,6 +50,8 @@ Two design commitments shape everything:
 - **Formats** — LilyPond, MusicXML, PDF, and images (scanned/photographed
   parts) are all first-class. The format of every file is surfaced; images are
   accepted as display-only without forced conversion.
+- **File history** — a replaced or deleted score or part file can be looked at
+  and brought back for as long as its old content is kept (30 days by default).
 - **Collections** — concert programs (a running order that renumbers as you
   rearrange it) and standing repertoire such as a march book (numbers that
   match the players' paper folders: a removed piece leaves its gap, a late
@@ -207,9 +209,10 @@ S3-compatible store.
   a file keeps its previous content. A lifecycle rule removes those old
   versions after `LIED_S3_VERSION_RETENTION_DAYS` (30 by default; `0` keeps
   them forever). **Lied owns the bucket's lifecycle configuration**: it is
-  rewritten on every start, so a rule you add by hand is replaced. Recovering
-  an old version is an operator task for now (any S3 client that lists object
-  versions); there is no history screen yet.
+  rewritten on every start, so a rule you add by hand is replaced.
+  Owners and archivists see and restore the kept versions of a score or part
+  file under *Versions* on the files screen; for personal annotations and the
+  private library it takes an S3 client that lists object versions.
 - **Secrets** (`LIED_DATABASE_URL`, `LIED_JWT_SIGNING_KEY`, the S3 keys) should
   not sit in plain environment variables: each also reads `<NAME>_FILE` (a
   path, the Docker/Kubernetes secrets convention) or `<NAME>_CMD` (a command

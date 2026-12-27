@@ -57,7 +57,7 @@ pub enum UploadError {
     Storage(String),
 }
 
-fn map_file_error(err: file::FileError) -> UploadError {
+pub(crate) fn map_file_error(err: file::FileError) -> UploadError {
     match err {
         file::FileError::Duplicate => UploadError::Duplicate,
         file::FileError::ReplaceTargetGone | file::FileError::Superseded => {
@@ -122,6 +122,190 @@ pub async fn undo_unstored_write(db: &sqlx::PgPool, write: UnstoredWrite, key: &
     }
 }
 
+/// The key a file's object is stored under; `None` if its arrangement or voice
+/// no longer exists.
+async fn key_of(state: &AppState, f: &file::File) -> Result<Option<String>, sqlx::Error> {
+    let slugs = file::resolve_path_slugs(&state.db, f.arrangement_id, f.voice_id).await?;
+    Ok(slugs
+        .zip(file::format_and_ext_for_mime(&f.mime_type))
+        .map(|(slugs, (_, ext))| {
+            file::derived_key(
+                &slugs.org_slug,
+                &slugs.arrangement_slug,
+                slugs.voice_slug.as_deref(),
+                &f.name,
+                ext,
+            )
+        }))
+}
+
+/// Finish a write whose bytes are stored: record the object version on its
+/// `File` row, so this content stays reachable once it is replaced (#117),
+/// then see to it that the live file's content is the one on top
+/// ([`settle`]). Shared by every write path.
+///
+/// Best effort: the bytes are stored and the file is good, so a failure is
+/// logged and does not fail the upload. [`keep_version_of`] gets another
+/// chance at the version before the file is overwritten.
+pub async fn record_version(state: &AppState, stored: &file::File, written: &storage::Written) {
+    let Some(version_id) = &written.version_id else {
+        return; // a bucket without versioning keeps no history
+    };
+    if let Err(error) = file::set_storage_version(&state.db, stored.id, version_id).await {
+        tracing::error!(%error, file_id = %stored.id, version_id, "failed to record the object version of a stored file");
+        return;
+    }
+    if let Err(error) = settle(state, stored).await {
+        tracing::error!(%error, file_id = %stored.id, "could not check that the live file's content is the one on top");
+    }
+}
+
+/// Two writes to one file can overlap: a slow upload's row is live while its
+/// bytes still stream, so a restore can swap that row out and store its own
+/// content, which the upload then buries. The rows decide who is live, so
+/// whoever records last finds the mismatch and puts the live file's version
+/// back on top. A live file with no version recorded yet is still being
+/// written, and does this itself when it is done.
+async fn settle(state: &AppState, stored: &file::File) -> Result<(), String> {
+    /// Keeps two writers from repairing the same file twice. Per process is
+    /// enough: a second repair copies the same content again.
+    static REPAIR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    let Some(buried) = buried_live_file(state, stored).await? else {
+        return Ok(());
+    };
+    let _guard = REPAIR.lock().await;
+    let Some((live, key, version_id)) = buried_live_file(state, &buried.0).await? else {
+        return Ok(());
+    };
+    let restored = storage::restore_version(
+        &state.s3,
+        &state.config.s3_bucket,
+        &key,
+        &version_id,
+        &live.mime_type,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(restored) = restored {
+        file::set_storage_version(&state.db, live.id, &restored)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tracing::info!(file_id = %live.id, key, "put a live file's content back on top after overlapping writes");
+    Ok(())
+}
+
+/// The live file at `f`'s key with its key and recorded version, if the store
+/// holds that version but has another one on top.
+async fn buried_live_file(
+    state: &AppState,
+    f: &file::File,
+) -> Result<Option<(file::File, String, String)>, String> {
+    let live = file::find_by_location(&state.db, f.arrangement_id, f.voice_id, &f.name, f.format)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(live) = live else { return Ok(None) };
+    let recorded = file::storage_version(&state.db, live.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let key = key_of(state, &live).await.map_err(|e| e.to_string())?;
+    let (Some(recorded), Some(key)) = (recorded, key) else {
+        return Ok(None);
+    };
+    let (s3, bucket) = (&state.s3, &state.config.s3_bucket);
+    let top = storage::top_version(s3, bucket, &key)
+        .await
+        .map_err(|e| e.to_string())?;
+    if top.as_ref() == Some(&recorded) || !storage::has_version(s3, bucket, &key, &recorded).await {
+        return Ok(None);
+    }
+    Ok(Some((live, key, recorded)))
+}
+
+/// How long [`keep_version_of`] may take. It only secures the history, so a
+/// slow or unreachable store must not hold up a delete, which needs no store.
+const KEEP_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Soft-delete a file, for every surface. Its version is made sure of first
+/// ([`keep_version_of`]): the next upload of that name overwrites the object.
+/// Returns whether a live row was hidden.
+pub async fn delete(state: &AppState, target: &file::File) -> Result<bool, sqlx::Error> {
+    keep_version_of(state, target).await;
+    file::soft_delete(&state.db, target.id).await
+}
+
+/// Before a write under this name and type: make sure of the versions of what
+/// it supersedes ([`keep_version_of`]). That is the live file of the slot
+/// (an image of another type has its own key) and the last file stored at the
+/// very key the write covers, which may have been deleted long ago.
+pub async fn keep_versions_before(
+    state: &AppState,
+    live: Option<&file::File>,
+    new: &file::NewFile<'_>,
+) {
+    if let Some(live) = live {
+        keep_version_of(state, live).await;
+    }
+    match file::find_last_stored(
+        &state.db,
+        new.arrangement_id,
+        new.voice_id,
+        new.name,
+        new.mime_type,
+    )
+    .await
+    {
+        Ok(Some(last)) if live.is_none_or(|live| live.id != last.id) => {
+            keep_version_of(state, &last).await;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, name = new.name, "could not look up the file a write covers");
+        }
+    }
+}
+
+/// While the object at `old`'s key is still its own, make sure the row says
+/// which version holds its content. It may not: the file predates #117, or the
+/// bucket was rebuilt from a backup, which gives every object a new version.
+/// Without this the first replacement of every such file would be the one that
+/// cannot be undone.
+///
+/// Best effort, like [`record_version`].
+async fn keep_version_of(state: &AppState, old: &file::File) {
+    let work = async {
+        let Some(key) = key_of(state, old).await.map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        let known = file::storage_version(&state.db, old.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (s3, bucket) = (&state.s3, &state.config.s3_bucket);
+        if let Some(known) = &known {
+            if storage::has_version(s3, bucket, &key, known).await {
+                return Ok(());
+            }
+        }
+        let top = match storage::top_version(s3, bucket, &key).await {
+            Err(storage::StorageError::NotFound) => return Ok(()),
+            other => other.map_err(|e| e.to_string())?,
+        };
+        if let Some(version_id) = top {
+            file::adopt_storage_version(&state.db, old.id, known.as_deref(), &version_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    };
+    let result = tokio::time::timeout(KEEP_VERSION_TIMEOUT, work)
+        .await
+        .unwrap_or_else(|_| Err("the object store did not answer in time".to_string()));
+    if let Err(error) = result {
+        tracing::warn!(%error, file_id = %old.id, "could not record the version of a file about to be replaced or deleted");
+    }
+}
+
 /// Store an uploaded file: validate the mime/name, insert the row (cheap
 /// duplicate detection), then stream the bytes to MinIO. On a streaming
 /// failure the never-written row is **hard-deleted** so no phantom remains.
@@ -149,23 +333,20 @@ pub async fn store_upload(
     );
 
     let id = Uuid::now_v7();
-    let created = file::create(
-        &state.db,
-        id,
-        file::NewFile {
-            arrangement_id,
-            voice_id,
-            name: &name,
-            format,
-            mime_type: mime,
-            derived_from_file_id: None,
-            conversion_quality: None,
-            created_by,
-        },
-        state.config.max_files_per_voice,
-    )
-    .await
-    .map_err(map_file_error)?;
+    let new = file::NewFile {
+        arrangement_id,
+        voice_id,
+        name: &name,
+        format,
+        mime_type: mime,
+        derived_from_file_id: None,
+        conversion_quality: None,
+        created_by,
+    };
+    keep_versions_before(state, None, &new).await;
+    let created = file::create(&state.db, id, new, state.config.max_files_per_voice)
+        .await
+        .map_err(map_file_error)?;
 
     match storage::upload_streaming(
         &state.s3,
@@ -177,11 +358,14 @@ pub async fn store_upload(
     )
     .await
     {
-        Ok(bytes) => Ok(Stored {
-            file: created,
-            bytes,
-            key,
-        }),
+        Ok(written) => {
+            record_version(state, &created, &written).await;
+            Ok(Stored {
+                file: created,
+                bytes: written.bytes,
+                key,
+            })
+        }
         Err(error) => {
             undo_unstored_write(&state.db, UnstoredWrite::Created { id }, &key).await;
             Err(map_storage_error(error))
@@ -226,6 +410,7 @@ pub async fn store_replacement(
         old_ext,
     );
 
+    keep_version_of(state, old).await;
     let new_id = Uuid::now_v7();
     let created = file::replace(
         &state.db,
@@ -255,11 +440,14 @@ pub async fn store_replacement(
     )
     .await
     {
-        Ok(bytes) => Ok(Stored {
-            file: created,
-            bytes,
-            key,
-        }),
+        Ok(written) => {
+            record_version(state, &created, &written).await;
+            Ok(Stored {
+                file: created,
+                bytes: written.bytes,
+                key,
+            })
+        }
         Err(error) => {
             undo_unstored_write(
                 &state.db,
