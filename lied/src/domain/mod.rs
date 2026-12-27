@@ -28,11 +28,15 @@
 /// the column. Bind it as `value.as_str()`; read it with
 /// `column as "column: TheEnum"` or `row.try_get`. A stored value outside the
 /// list (the CHECK and this list have drifted) is a decode error.
+///
+/// The value is captured as `tt`, not `literal`: a `literal` fragment reaches
+/// the derives wrapped in a group, which utoipa does not look into, and the
+/// contract would silently list the Rust variant names.
 macro_rules! text_enum {
     (
         $(#[$meta:meta])*
         pub enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident = $text:literal),+ $(,)?
+            $($(#[$variant_meta:meta])* $variant:ident = $text:tt),+ $(,)?
         }
     ) => {
         $(#[$meta])*
