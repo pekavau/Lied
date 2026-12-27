@@ -336,6 +336,9 @@ content type:
 
 JSON is served under **`/v1` from day 1**; `/admin` is unversioned.
 
+Every response of every tree, errors included, carries
+`X-Clacks-Overhead: GNU Terry Pratchett` (#149).
+
 **Why:** the console ships inside the binary and has no external contract to
 break; `/v1` is the seam a future federation or hosted API grows from.
 
