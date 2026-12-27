@@ -106,3 +106,10 @@ maud = { version = "0.26", features = ["axum"] }
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Password hashing is slow on purpose, and unoptimized it dominates the tests
+# (#135). These rarely change, so optimizing them costs one build.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
