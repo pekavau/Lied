@@ -777,3 +777,148 @@ async fn enums_match_their_check_constraints() {
         assert_eq!(allowed, expected, "{table}.{column}: {checks:?}");
     }
 }
+
+/// #129: live tags that differ only in having no kind (or an empty one) are
+/// merged into the oldest before the index that forbids them is built. No
+/// arrangement loses the tag, and nothing else is touched.
+#[tokio::test]
+async fn kindless_duplicate_tags_are_merged_into_the_oldest() {
+    let container = Postgres::default()
+        .with_tag("16-alpine")
+        .start()
+        .await
+        .expect("start postgres");
+    let port = container.get_host_port_ipv4(5432).await.expect("port");
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&format!(
+            "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
+        ))
+        .await
+        .expect("connect");
+    let mut before = sqlx::migrate!("../migrations");
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|m| m.version < 30)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.run(&pool).await.expect("migrate to 29");
+
+    let (org, other_org) = (Uuid::now_v7(), Uuid::now_v7());
+    for (id, slug) in [(org, "o"), (other_org, "p")] {
+        sqlx::query("INSERT INTO organization (id, name, slug) VALUES ($1, $2, $2)")
+            .bind(id)
+            .bind(slug)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut pieces = Vec::new();
+    for slug in ["a", "b", "c"] {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO arrangement (id, organization_id, title, slug, status)
+             VALUES ($1, $2, $3, $3, 'active')",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(slug)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pieces.push(id);
+    }
+    // `age` in days decides which one is the oldest, not the insert order.
+    let tag = |org: Uuid, name: &'static str, kind: Option<&'static str>, age: i32, gone: bool| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO tag (id, organization_id, name, kind, created_at, deleted_at)
+                 VALUES ($1, $2, $3, $4, now() - make_interval(days => $5),
+                         CASE WHEN $6 THEN now() END)",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(name)
+            .bind(kind)
+            .bind(age)
+            .bind(gone)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let newer = tag(org, "Marsch", None, 1, false).await;
+    let oldest = tag(org, "Marsch", None, 9, false).await;
+    let empty_kind = tag(org, "Marsch", Some(""), 5, false).await;
+    let untouched = [
+        tag(org, "Marsch", Some("genre"), 9, false).await,
+        tag(org, "Polka", None, 9, false).await,
+        tag(other_org, "Marsch", None, 9, false).await,
+    ];
+    let already_deleted = tag(org, "Marsch", None, 20, true).await;
+
+    // Piece a has both; b only the newer; c the other two duplicates.
+    for (piece, tag) in [
+        (pieces[0], oldest),
+        (pieces[0], newer),
+        (pieces[1], newer),
+        (pieces[2], newer),
+        (pieces[2], empty_kind),
+    ] {
+        sqlx::query("INSERT INTO arrangement_tag (id, arrangement_id, tag_id) VALUES ($1, $2, $3)")
+            .bind(Uuid::now_v7())
+            .bind(piece)
+            .bind(tag)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    sqlx::migrate!("../migrations")
+        .run(&pool)
+        .await
+        .expect("migrate to the end");
+
+    let live: std::collections::BTreeSet<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tag WHERE deleted_at IS NULL")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    let mut expected: std::collections::BTreeSet<Uuid> = untouched.into_iter().collect();
+    expected.insert(oldest);
+    assert_eq!(live, expected);
+
+    let mut tagged: Vec<Uuid> =
+        sqlx::query_scalar("SELECT arrangement_id FROM arrangement_tag WHERE tag_id = $1")
+            .bind(oldest)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    tagged.sort();
+    pieces.sort();
+    assert_eq!(tagged, pieces, "every piece keeps the tag, once");
+
+    let mut audited: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT target_id, payload->>'mergedInto' FROM audit_log
+         WHERE action = 'tag.soft_delete' AND org_id = $1",
+    )
+    .bind(org)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    audited.sort();
+    let mut merged = vec![
+        (newer, oldest.to_string()),
+        (empty_kind, oldest.to_string()),
+    ];
+    merged.sort();
+    assert_eq!(audited, merged);
+    assert!(!live.contains(&already_deleted));
+}
