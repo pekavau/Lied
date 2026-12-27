@@ -98,7 +98,7 @@
           "app-passwords"
         ],
         "summary": "Create a WebDAV app password",
-        "description": "Returns the plaintext token exactly once; the server stores only an\nargon2id hash. Use the token as the password in\n`Authorization: Basic base64(username:token)` for WebDAV clients.",
+        "description": "Returns the plaintext token exactly once; the server stores only an\nargon2id hash. Use the token as the password in\n`Authorization: Basic base64(username:token)` for WebDAV clients, or to\nget a `device` token from `POST /v1/tokens`.",
         "operationId": "create_app_password",
         "requestBody": {
           "content": {
@@ -208,7 +208,7 @@
           "app-passwords"
         ],
         "summary": "Revoke an app password, or delete a revoked one",
-        "description": "An active app password is revoked: it stops working at once, its name is\nfree again, and it stays in the list with its `revokedAt`. One that is\nalready revoked is deleted from the list. Repeating the request by accident\ntherefore never ends more than the access that was to be ended.\n\nRevoking does not end any web session or invalidate any bearer token —\nthe three auth paths are independent.",
+        "description": "An active app password is revoked: it stops working at once, its name is\nfree again, and it stays in the list with its `revokedAt`. One that is\nalready revoked is deleted from the list. Repeating the request by accident\ntherefore never ends more than the access that was to be ended.\n\nRevoking does not end any web session or invalidate any bearer token. A\n`device` token obtained with this app password runs out within the hour.",
         "operationId": "revoke_app_password",
         "parameters": [
           {
@@ -13587,7 +13587,7 @@
           "auth"
         ],
         "summary": "Mint a bearer token",
-        "description": "Authenticate via an existing session cookie (common path: logged into admin UI) or via `username`+`password` in the body (programmatic path). Hence the security list: anonymous (with credentials in the body) or a `session` cookie; a bearer token is not accepted here. The cookie path is a cookie-authenticated write, so it must carry the session's CSRF token (the `lied_csrf` cookie) in the `HX-CSRF` header; the username/password path needs no header. The returned token is valid for the configured lifetime (default 30 days).",
+        "description": "Authenticate via an existing session cookie (common path: logged into admin UI) or via `username`+`password` in the body (programmatic path). Hence the security list: anonymous (with credentials in the body) or a `session` cookie; a bearer token is not accepted here. The cookie path is a cookie-authenticated write, so it must carry the session's CSRF token (the `lied_csrf` cookie) in the `HX-CSRF` header; the username/password path needs no header. The returned token is valid for the configured lifetime (default 30 days).\n\n**An app password** gets a `device` token instead, meant for an app that keeps the app password and asks again when the token runs out. It is valid for one hour and only reads what its user plays, whatever their role: `GET /v1/me`, `GET /v1/me/parts` and the files listed there. Anything else is a 403 (`https://lied/errors/device-token-not-allowed`). A 401 here means that the app password is wrong or was revoked; a 429 that too many devices behind one address asked at once: try again after a moment.",
         "operationId": "mint_token",
         "requestBody": {
           "content": {
@@ -16398,7 +16398,7 @@
               "string",
               "null"
             ],
-            "description": "User's password. Required when no session cookie is present."
+            "description": "The account password, or one of the user's app passwords. Required\nwhen no session cookie is present."
           },
           "username": {
             "type": [
@@ -17200,17 +17200,30 @@
         "description": "Bearer JWT returned by `POST /v1/tokens`.",
         "required": [
           "token",
-          "expiresAt"
+          "expiresAt",
+          "scope"
         ],
         "properties": {
           "expiresAt": {
             "type": "string",
             "format": "date-time"
           },
+          "scope": {
+            "$ref": "#/components/schemas/TokenScope",
+            "description": "`device` if an app password was used, otherwise `full`."
+          },
           "token": {
             "type": "string"
           }
         }
+      },
+      "TokenScope": {
+        "type": "string",
+        "description": "What a bearer token may be used for.",
+        "enum": [
+          "full",
+          "device"
+        ]
       },
       "UndeleteItemRequest": {
         "type": "object",
@@ -17806,7 +17819,8 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "bearerFormat": "JWT"
+        "bearerFormat": "JWT",
+        "description": "Token from `POST /v1/tokens`. One obtained with an app password (`scope: device`) is accepted only by `GET /v1/me`, `GET /v1/me/parts` and the download of a voice file its user is assigned to; everywhere else it is a 403 (`https://lied/errors/device-token-not-allowed`)."
       },
       "session": {
         "type": "apiKey",
@@ -17835,7 +17849,7 @@
     },
     {
       "name": "app-passwords",
-      "description": "WebDAV app-password credentials"
+      "description": "App passwords: per-device credentials for WebDAV and device tokens"
     },
     {
       "name": "organizations",

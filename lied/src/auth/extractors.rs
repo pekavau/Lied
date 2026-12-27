@@ -6,12 +6,17 @@
 //! take them as parameters; missing/invalid credentials short-circuit to
 //! [`AppError::Unauthorized`] before the handler body ever runs.
 
-use axum::extract::FromRequestParts;
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath};
 use axum::http::request::Parts;
+use axum::http::{Method, Request};
+use tower_governor::key_extractor::{KeyExtractor, SmartIpKeyExtractor};
 use tower_sessions::Session;
 use uuid::Uuid;
 
 use crate::auth::csrf;
+use crate::auth::jwt::TokenScope;
 use crate::auth::session::current_user_id;
 use crate::domain::user::{self, User};
 use crate::error::AppError;
@@ -73,9 +78,63 @@ impl FromRequestParts<AppState> for AuthSession {
 /// extractors, so no cookie-authenticated write reaches a handler (or has
 /// its body parsed) without the check. `POST /v1/tokens`, the one handler
 /// that reads the session directly, takes [`SessionCsrf`] instead.
+///
+/// **A device token reaches only [`DEVICE_OPERATIONS`]** (#147); anything
+/// else is a 403 here, before the handler, so a new endpoint is closed to it
+/// unless it is added there.
 pub struct BearerOrSession {
     pub user: User,
     pub org: Option<Uuid>,
+    /// [`TokenScope::Device`]: the caller reads as a plain player, whatever
+    /// their role ([`crate::auth::authz`]).
+    pub scope: TokenScope,
+}
+
+/// The `GET`s a device token may be used for: what a reader app needs to show
+/// its user their own parts. Which files that covers is the read scope's
+/// business: a device reads as [`crate::domain::access::ReadScope::Restricted`].
+pub const DEVICE_OPERATIONS: &[&str] = &[
+    "/v1/me",
+    "/v1/me/parts",
+    "/v1/orgs/:orgId/arrangements/:arrangementId/voices/:voiceId/files/:fileId",
+];
+
+fn device_may(parts: &Parts) -> bool {
+    matches!(parts.method, Method::GET | Method::HEAD)
+        && parts
+            .extensions
+            .get::<MatchedPath>()
+            .is_some_and(|path| DEVICE_OPERATIONS.contains(&path.as_str()))
+}
+
+/// Where a request came from, for the record of a failed login.
+pub struct ClientAddress {
+    /// The client as the proxy reports it. It may come from a header the
+    /// client can forge.
+    pub address: Option<IpAddr>,
+    /// Who really connected: the proxy, if there is one.
+    pub peer: Option<IpAddr>,
+}
+
+impl ClientAddress {
+    pub fn of<B>(request: &Request<B>) -> Self {
+        Self {
+            address: SmartIpKeyExtractor.extract(request).ok(),
+            peer: request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(peer)| peer.ip()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: Sync> FromRequestParts<S> for ClientAddress {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self::of(&Request::from_parts(parts.clone(), ())))
+    }
 }
 
 /// The credential of the request's `Authorization` header: `Ok(None)` when
@@ -125,6 +184,9 @@ impl FromRequestParts<AppState> for BearerOrSession {
                 .jwt_keyring
                 .verify(token)
                 .map_err(|_| AppError::Unauthorized)?;
+            if claims.scope == TokenScope::Device && !device_may(parts) {
+                return Err(AppError::DeviceTokenNotAllowed);
+            }
 
             let found = user::find_by_id(&state.db, claims.sub)
                 .await
@@ -134,6 +196,7 @@ impl FromRequestParts<AppState> for BearerOrSession {
             return Ok(BearerOrSession {
                 user: found,
                 org: claims.org,
+                scope: claims.scope,
             });
         }
 
@@ -157,6 +220,7 @@ impl FromRequestParts<AppState> for BearerOrSession {
         Ok(BearerOrSession {
             user: found,
             org: None,
+            scope: TokenScope::Full,
         })
     }
 }

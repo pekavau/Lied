@@ -69,7 +69,7 @@ Two design commitments shape everything:
     music-aware operations WebDAV has no concept of.
 - **Auth built for self-hosting** — local accounts (argon2id), session cookies
   and bearer JWTs for the API, and revocable per-device app passwords for
-  WebDAV. Permissions are scoped per organization by role.
+  WebDAV and reader apps. Permissions are scoped per organization by role.
 - **Operability from day one** — rate limiting, an audit log of every write,
   a layered secrets story (`env` / `_FILE` / external command), optional
   Prometheus metrics, and an OpenAPI spec served from the running binary.
@@ -230,8 +230,8 @@ S3-compatible store.
   client's address, not append to what the client sent (nginx: `$remote_addr`,
   not `$proxy_add_x_forwarded_for`): Lied uses the first entry for the login
   rate limit and the log.
-- **A device cannot connect?** Look for `webdav login failed` in the server's
-  log: it names the username (if there is such an account), the client's
+- **A device cannot connect?** Look for `webdav login failed` (or `token login
+  failed` for an app using the API) in the server's log: it names the username (if there is such an account), the client's
   address and the reason, such as a revoked app password or the account
   password used in its place.
 - **First administrator:** `lied-server create-admin --username … --display-name … --email …`.

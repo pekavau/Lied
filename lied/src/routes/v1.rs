@@ -14,7 +14,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::auth::extractors::{BearerOrSession, SessionCsrf};
+use crate::auth::extractors::{BearerOrSession, ClientAddress, SessionCsrf};
+use crate::auth::jwt::TokenScope;
 use crate::auth::password::{verify_dummy, verify_password};
 use crate::auth::ratelimit::login_rate_limit_layer;
 use crate::domain::audit_log::{audit, AuditContext};
@@ -153,7 +154,8 @@ struct MintTokenRequest {
     org: Option<Uuid>,
     /// Login identifier. Required when no session cookie is present.
     username: Option<String>,
-    /// User's password. Required when no session cookie is present.
+    /// The account password, or one of the user's app passwords. Required
+    /// when no session cookie is present.
     password: Option<String>,
 }
 
@@ -163,6 +165,8 @@ struct MintTokenRequest {
 struct Token {
     token: String,
     expires_at: chrono::DateTime<chrono::Utc>,
+    /// `device` if an app password was used, otherwise `full`.
+    scope: TokenScope,
 }
 
 /// Mint a fresh bearer JWT from an existing session cookie or username/password.
@@ -178,7 +182,14 @@ struct Token {
                    The cookie path is a cookie-authenticated write, so it must carry the \
                    session's CSRF token (the `lied_csrf` cookie) in the `HX-CSRF` header; \
                    the username/password path needs no header. \
-                   The returned token is valid for the configured lifetime (default 30 days).",
+                   The returned token is valid for the configured lifetime (default 30 days).\n\n\
+                   **An app password** gets a `device` token instead, meant for an app that \
+                   keeps the app password and asks again when the token runs out. It is valid \
+                   for one hour and only reads what its user plays, whatever their role: \
+                   `GET /v1/me`, `GET /v1/me/parts` and the files listed there. Anything else \
+                   is a 403 (`https://lied/errors/device-token-not-allowed`). A 401 here means \
+                   that the app password is wrong or was revoked; a 429 that too many devices \
+                   behind one address asked at once: try again after a moment.",
     // `()` = anonymous allowed (credentials in the body); `session` = an
     // existing admin-console cookie, which `mint_token` checks first.
     security((), ("session" = [])),
@@ -205,58 +216,29 @@ async fn mint_token(
     // carries credentials, so the rule does not depend on the body.
     _csrf: SessionCsrf,
     RequestId(request_id): RequestId,
+    client: ClientAddress,
     ApiJson(body): ApiJson<MintTokenRequest>,
 ) -> Result<Json<Token>, AppError> {
     let request_id = Some(request_id);
 
-    let authenticated_user_id = match crate::auth::session::current_user_id(&session)
+    let session_user = crate::auth::session::current_user_id(&session)
         .await
         .ok()
-        .flatten()
-    {
-        Some(id) => Some(id),
-        None => match (&body.username, &body.password) {
-            (Some(username), Some(password)) => {
-                let found = user::find_by_username(&state.db, username)
-                    .await
-                    .map_err(AppError::from)?;
-                // Same constant-time treatment as `/admin/login`: verify a
-                // dummy hash when the user is absent / has no local password,
-                // so latency doesn't leak account existence (username
-                // enumeration). See `auth::password::verify_dummy`.
-                let verified = match found.as_ref().and_then(|u| u.password_hash.as_deref()) {
-                    Some(hash) => verify_password(password, hash).unwrap_or(false),
-                    None => {
-                        verify_dummy();
-                        false
-                    }
-                };
-
-                if verified {
-                    found.map(|u| u.id)
-                } else {
-                    audit(
-                        &state.db,
-                        &AuditContext {
-                            actor_user_id: found.as_ref().map(|u| u.id),
-                            org_id: None,
-                            request_id,
-                        },
-                        "auth.login_failed",
-                        "user",
-                        found.as_ref().map(|u| u.id),
-                        serde_json::json!({ "username": username, "via": "token_mint" }),
-                    )
-                    .await;
-                    None
-                }
-            }
-            _ => None,
+        .flatten();
+    let login = match (session_user, &body.username, &body.password) {
+        (Some(user_id), ..) => Login {
+            user_id,
+            app_password: None,
         },
+        (None, Some(username), Some(password)) => {
+            log_in(&state, username, password, client, request_id).await?
+        }
+        _ => return Err(AppError::Unauthorized),
     };
-
-    let Some(user_id) = authenticated_user_id else {
-        return Err(AppError::Unauthorized);
+    let user_id = login.user_id;
+    let scope = match login.app_password {
+        None => TokenScope::Full,
+        Some(_) => TokenScope::Device,
     };
 
     // The `org` claim must name an org the caller acts in (#124): a member,
@@ -274,7 +256,7 @@ async fn mint_token(
 
     let (token, claims) = state
         .jwt_keyring
-        .mint(user_id, body.org)
+        .mint_scoped(user_id, body.org, scope)
         .map_err(|_| AppError::Internal(anyhow::anyhow!("failed to mint bearer token")))?;
 
     audit(
@@ -287,7 +269,11 @@ async fn mint_token(
         "auth.token_minted",
         "user",
         Some(user_id),
-        serde_json::json!({ "jti": claims.jti }),
+        serde_json::json!({
+            "jti": claims.jti,
+            "scope": scope,
+            "appPasswordId": login.app_password,
+        }),
     )
     .await;
 
@@ -295,7 +281,99 @@ async fn mint_token(
         token,
         expires_at: chrono::DateTime::from_timestamp(claims.exp, 0)
             .unwrap_or_else(chrono::Utc::now),
+        scope,
     }))
+}
+
+/// Whose credentials `POST /v1/tokens` was given.
+struct Login {
+    user_id: Uuid,
+    /// The app password used, if it was one: the token is then a device's.
+    app_password: Option<Uuid>,
+}
+
+/// Check a username with an app password or the account password. A failure is
+/// a 401 that does not say why; the log and the audit row do, as for WebDAV
+/// (#142). The route's rate limit bounds how many there can be.
+async fn log_in(
+    state: &AppState,
+    username: &str,
+    password: &str,
+    client: ClientAddress,
+    request_id: Option<Uuid>,
+) -> Result<Login, AppError> {
+    // Postgres text cannot hold a NUL, so no user has one in their name.
+    let found = if username.contains('\0') {
+        None
+    } else {
+        user::find_by_username(&state.db, username).await?
+    };
+    let mut reason = match found {
+        Some(_) => "wrong_password",
+        None => "unknown_user",
+    };
+
+    if let Some(user) = found
+        .as_ref()
+        .filter(|_| password.starts_with(crate::auth::app_password::TOKEN_PREFIX))
+    {
+        match crate::auth::webdav::check_app_password(&state.db, user.id, password).await? {
+            Ok(id) => {
+                return Ok(Login {
+                    user_id: user.id,
+                    app_password: Some(id),
+                })
+            }
+            // Go on: nothing keeps an account password from starting like one.
+            Err(refused) => reason = refused,
+        }
+    }
+
+    // Same constant-time treatment as `/admin/login`: verify a dummy hash when
+    // the user is absent / has no local password, so latency doesn't leak
+    // account existence (username enumeration). See
+    // `auth::password::verify_dummy`.
+    let verified = match found.as_ref().and_then(|u| u.password_hash.as_deref()) {
+        Some(hash) => verify_password(password, hash).unwrap_or(false),
+        None => {
+            verify_dummy();
+            false
+        }
+    };
+    let user_id = found.as_ref().map(|u| u.id);
+    if let (true, Some(user_id)) = (verified, user_id) {
+        return Ok(Login {
+            user_id,
+            app_password: None,
+        });
+    }
+
+    // Only the name of an existing account: what was sent may be a password
+    // typed into the wrong field.
+    let username = found.as_ref().map(|u| u.username.as_str());
+    let address = client.address.map(|a| a.to_string());
+    let peer = client.peer.map(|p| p.to_string());
+    tracing::warn!(username, address, peer, reason, "token login failed");
+    audit(
+        &state.db,
+        &AuditContext {
+            actor_user_id: user_id,
+            org_id: None,
+            request_id,
+        },
+        "auth.login_failed",
+        "user",
+        user_id,
+        serde_json::json!({
+            "username": username,
+            "via": "token_mint",
+            "address": address,
+            "peer": peer,
+            "reason": reason,
+        }),
+    )
+    .await;
+    Err(AppError::Unauthorized)
 }
 
 // ── App passwords ────────────────────────────────────────────────────────────
@@ -323,11 +401,12 @@ struct CreatedAppPassword {
     token: String,
 }
 
-/// Create a new WebDAV app password for the authenticated user.
+/// Create a new app password for the authenticated user.
 ///
 /// Returns the plaintext token exactly once; the server stores only an
 /// argon2id hash. Use the token as the password in
-/// `Authorization: Basic base64(username:token)` for WebDAV clients.
+/// `Authorization: Basic base64(username:token)` for WebDAV clients, or to
+/// get a `device` token from `POST /v1/tokens`.
 #[utoipa::path(
     post,
     path = "/app-passwords",
@@ -416,8 +495,8 @@ async fn list_app_passwords(
 /// already revoked is deleted from the list. Repeating the request by accident
 /// therefore never ends more than the access that was to be ended.
 ///
-/// Revoking does not end any web session or invalidate any bearer token —
-/// the three auth paths are independent.
+/// Revoking does not end any web session or invalidate any bearer token. A
+/// `device` token obtained with this app password runs out within the hour.
 #[utoipa::path(
     delete,
     path = "/app-passwords/{appPasswordId}",

@@ -136,14 +136,15 @@ part with collection, number, title and files. The app
 - acts only on a complete pass, in which every page had the same `revision`, and
   removes parts only then. An unchanged `revision` means nothing to do.
 
-**Still to build on the server** (**proposed**, #147):
+**The login** (#147): the app sends the username and an app password to
+`POST /v1/tokens` and gets a token for one hour, which it renews by itself. The
+token only reads the user's own parts, whatever their role, so a lost phone of
+an archivist does not open the archive. The app
 
-**A login for devices.** `/v1` takes a bearer token that needs the account
-password and lasts 30 days. Proposed: `POST /v1/tokens` also accepts an app
-password and returns a short-lived token, which the app renews by itself.
-Revoking the app password then ends the access when the token runs out, without
-a separate refresh token. Such a token must allow only what the app needs: a
-lost phone of an archivist must not open the archive for writing.
+- on a 401 from another request asks for a new token; if that is refused too,
+  the app password was revoked, and the app says so and keeps the music it has;
+- on a 429 waits and tries again. The login limit counts per address, and a
+  whole band in one wireless network has one address.
 
 ### Display
 
@@ -247,16 +248,14 @@ Things to know:
 
 1. **When does iOS become real?** For example once enough players ask for it, and
    someone with a Mac helps or the fee is covered.
-2. **Device tokens:** exactly what may they do? Reading one's own parts is
-   enough for the first version.
-3. **Jumping to a number:** a number pad, or a list to scroll? To be tried
+2. **Jumping to a number:** a number pad, or a list to scroll? To be tried
    outdoors.
-4. **Several bands or servers** in one app: `GET /v1/me/parts` already covers
+3. **Several bands or servers** in one app: `GET /v1/me/parts` already covers
    several bands on one server. Are several servers needed?
-5. **How players get the app:** Play Store, F-Droid or a download from the
+4. **How players get the app:** Play Store, F-Droid or a download from the
    band's own Lied?
-6. **Languages:** German and English from the start?
-7. **Name** of the app.
+5. **Languages:** German and English from the start?
+6. **Name** of the app.
 
 ## Notes from real events
 

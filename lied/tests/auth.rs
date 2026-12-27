@@ -1710,3 +1710,196 @@ async fn deleting_an_app_password_twice_revokes_then_removes_it() {
         serde_json::json!({ "name": "phone", "prefix": phone.prefix })
     );
 }
+
+async fn json_call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-forwarded-for", "192.0.2.7");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(body) => {
+            request = request.header("content-type", "application/json");
+            axum::body::Body::from(body.to_string())
+        }
+        None => axum::body::Body::empty(),
+    };
+    let request = with_peer_ip(request.body(body).unwrap());
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+async fn log_in(app: &axum::Router, username: &str, password: &str) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({ "username": username, "password": password });
+    json_call(app, "POST", "/v1/tokens", None, Some(body)).await
+}
+
+/// Issue #147: an app password gets a short-lived device token, the account
+/// password a full one as before, and a revoked app password none.
+#[tokio::test]
+async fn an_app_password_gets_a_device_token() {
+    let db = TestDb::create_and_migrate().await;
+    let anna = bootstrap_admin(&db.pool, "anna", "correct horse battery staple").await;
+    // Nothing keeps an account password from looking like an app password.
+    bootstrap_admin(&db.pool, "bert", "lied_correct horse battery").await;
+    let (phone, secret) = lied::domain::app_password::issue(&db.pool, anna.id, "phone")
+        .await
+        .expect("issue");
+    let app = build_test_app(db.pool.clone()).await;
+
+    let (status, token) = log_in(&app, "anna", &secret).await;
+    assert_eq!((status, &token["scope"]), (200, &"device".into()));
+    let expires: chrono::DateTime<chrono::Utc> =
+        token["expiresAt"].as_str().unwrap().parse().unwrap();
+    let minutes = (expires - chrono::Utc::now()).num_minutes();
+    assert!((58..=60).contains(&minutes), "{minutes} minutes");
+    let payload: serde_json::Value =
+        sqlx::query_scalar("SELECT payload FROM audit_log WHERE action = 'auth.token_minted'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(payload["scope"], "device");
+    assert_eq!(payload["appPasswordId"], phone.id.to_string());
+    let listed = lied::domain::app_password::list_for_user(&db.pool, anna.id).await;
+    assert!(listed.unwrap()[0].last_used_at.is_some());
+
+    let device = token["token"].as_str().unwrap();
+    let (status, me) = json_call(&app, "GET", "/v1/me", Some(device), None).await;
+    assert_eq!((status, &me["user"]["username"]), (200, &"anna".into()));
+
+    for (user, password) in [
+        ("anna", "correct horse battery staple"),
+        ("bert", "lied_correct horse battery"),
+    ] {
+        let (status, token) = log_in(&app, user, password).await;
+        assert_eq!((status, &token["scope"]), (200, &"full".into()));
+        let token = token["token"].as_str().unwrap();
+        let (status, _) = json_call(&app, "GET", "/v1/instruments", Some(token), None).await;
+        assert_eq!(status, 200);
+    }
+
+    lied::domain::app_password::revoke(&db.pool, phone.id, anna.id)
+        .await
+        .unwrap();
+    assert_eq!(log_in(&app, "anna", &secret).await.0, 401);
+}
+
+/// Issue #147: whatever `/v1` offers, now or later, is closed to a device
+/// token unless `DEVICE_OPERATIONS` opens it. The user is a system admin, so
+/// nothing but the token stands in the way.
+#[tokio::test]
+async fn a_device_token_reaches_only_the_allowed_operations() {
+    let db = TestDb::create_and_migrate().await;
+    let anna = bootstrap_admin(&db.pool, "anna", "correct horse battery staple").await;
+    let (_, secret) = lied::domain::app_password::issue(&db.pool, anna.id, "phone")
+        .await
+        .expect("issue");
+    let app = build_test_app(db.pool.clone()).await;
+    let (_, token) = log_in(&app, "anna", &secret).await;
+    let device = token["token"].as_str().unwrap();
+
+    let (_, api) = json_call(&app, "GET", "/openapi.json", None, None).await;
+    let (mut allowed, mut refused) = (Vec::new(), 0);
+    for (path, item) in api["paths"].as_object().unwrap() {
+        let uri = path
+            .split('/')
+            .map(|segment| match segment.starts_with('{') {
+                true => Uuid::now_v7().to_string(),
+                false => segment.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        for method in ["get", "put", "post", "delete", "patch"] {
+            if item.get(method).is_none() {
+                continue;
+            }
+            let method = method.to_uppercase();
+            let (status, body) = json_call(&app, &method, &uri, Some(device), None).await;
+            if body["type"] == "https://lied/errors/device-token-not-allowed" {
+                assert_eq!(status, 403);
+                refused += 1;
+            } else {
+                allowed.push(format!("{method} {path} {status}"));
+            }
+        }
+    }
+    allowed.sort();
+    assert_eq!(
+        allowed,
+        [
+            // Open to everyone.
+            "GET /v1 200",
+            "GET /v1/me 200",
+            "GET /v1/me/parts 200",
+            // Not a part of theirs.
+            "GET /v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}/files/{fileId} 403",
+            // Takes no bearer token at all.
+            "POST /v1/tokens 415",
+        ]
+    );
+    assert!(refused > 80, "{refused}");
+    let empty = Some(serde_json::json!({}));
+    let (status, _) = json_call(&app, "POST", "/v1/tokens", Some(device), empty).await;
+    assert_eq!(status, 401);
+    // HEAD is a GET; anything else on an allowed path is not.
+    assert_eq!(
+        json_call(&app, "HEAD", "/v1/me", Some(device), None)
+            .await
+            .0,
+        200
+    );
+}
+
+/// Issue #147: a failed login for a token says why in the audit log only.
+#[tokio::test]
+async fn a_failed_token_login_is_audited_with_its_reason() {
+    let db = TestDb::create_and_migrate().await;
+    let anna = bootstrap_admin(&db.pool, "anna", "correct horse battery staple").await;
+    let (old, revoked) = lied::domain::app_password::issue(&db.pool, anna.id, "phone")
+        .await
+        .expect("issue");
+    lied::domain::app_password::revoke(&db.pool, old.id, anna.id)
+        .await
+        .unwrap();
+    let app = build_test_app(db.pool.clone()).await;
+    let attempts = [
+        ("anna", "wrong", Some("anna"), "wrong_password"),
+        ("anna", "lied_wrong", Some("anna"), "wrong_app_password"),
+        ("anna", revoked.as_str(), Some("anna"), "revoked"),
+        // Not a database error, which would tell that anna exists.
+        ("anna", "lied_\0", Some("anna"), "wrong_app_password"),
+        // Not the name that was sent: it may be a password in the wrong field.
+        (revoked.as_str(), "anna", None, "unknown_user"),
+        ("an\0na", "x", None, "unknown_user"),
+    ];
+    for (username, password, ..) in &attempts {
+        assert_eq!(log_in(&app, username, password).await.0, 401);
+    }
+    let recorded = login_failures(&db.pool).await;
+    assert_eq!(recorded.len(), attempts.len(), "{recorded:?}");
+    for ((actor, payload), (.., username, reason)) in recorded.iter().zip(&attempts) {
+        assert_eq!(
+            *payload,
+            serde_json::json!({
+                "username": username,
+                "via": "token_mint",
+                "address": "192.0.2.7",
+                "peer": "127.0.0.1",
+                "reason": reason,
+            })
+        );
+        assert_eq!(*actor, username.map(|_| anna.id));
+    }
+}

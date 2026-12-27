@@ -71,6 +71,12 @@ pub enum AppError {
     #[error("the HX-CSRF header is missing or does not match the session's CSRF token")]
     CsrfTokenInvalid,
 
+    /// A device token (#147) used for anything but reading the user's own
+    /// parts. Its own type URI, so that an app can tell it from a part that
+    /// is no longer the user's.
+    #[error("a device token only reads the user's own parts")]
+    DeviceTokenNotAllowed,
+
     #[error("too many requests")]
     TooManyRequests,
 
@@ -140,6 +146,7 @@ impl AppError {
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::CsrfTokenInvalid => StatusCode::FORBIDDEN,
+            AppError::DeviceTokenNotAllowed => StatusCode::FORBIDDEN,
             AppError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
@@ -160,6 +167,7 @@ impl AppError {
             AppError::Unauthorized => "https://lied/errors/unauthorized",
             AppError::Forbidden => "https://lied/errors/forbidden",
             AppError::CsrfTokenInvalid => "https://lied/errors/csrf-token-invalid",
+            AppError::DeviceTokenNotAllowed => "https://lied/errors/device-token-not-allowed",
             AppError::TooManyRequests => "https://lied/errors/too-many-requests",
             AppError::Conflict(_) => "https://lied/errors/conflict",
             AppError::PayloadTooLarge(_) => "https://lied/errors/payload-too-large",
@@ -180,6 +188,7 @@ impl AppError {
             AppError::Unauthorized => "Unauthorized",
             AppError::Forbidden => "Forbidden",
             AppError::CsrfTokenInvalid => "Forbidden",
+            AppError::DeviceTokenNotAllowed => "Forbidden",
             AppError::TooManyRequests => "Too Many Requests",
             AppError::Conflict(_) => "Conflict",
             AppError::PayloadTooLarge(_) => "Payload Too Large",

@@ -18,6 +18,23 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// How long a [`TokenScope::Device`] token lasts. Revoking the app password it
+/// came from ends the device's access after at most this time (#147).
+pub const DEVICE_TOKEN_LIFETIME: Duration = Duration::hours(1);
+
+/// What a bearer token may be used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TokenScope {
+    /// Whatever the user may do. Tokens from before #147 carry no scope and
+    /// are these.
+    #[default]
+    Full,
+    /// Reading the user's own parts, whatever their role: see
+    /// [`crate::auth::extractors::DEVICE_OPERATIONS`].
+    Device,
+}
+
 /// Claims carried by every Lied bearer token (docs/design.md: "Claims: `sub`
 /// (user id), `org` (active org id, nullable...), `iat`, `exp`, `jti`").
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +44,8 @@ pub struct Claims {
     pub iat: i64,
     pub exp: i64,
     pub jti: Uuid,
+    #[serde(default)]
+    pub scope: TokenScope,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -94,6 +113,21 @@ impl Keyring {
     /// active org. Signed with the current key; lifetime per
     /// `config.jwt_lifetime_days`.
     pub fn mint(&self, user_id: Uuid, org: Option<Uuid>) -> Result<(String, Claims), JwtError> {
+        self.mint_scoped(user_id, org, TokenScope::Full)
+    }
+
+    /// As [`Keyring::mint`], for `scope`. A device token lasts
+    /// [`DEVICE_TOKEN_LIFETIME`].
+    pub fn mint_scoped(
+        &self,
+        user_id: Uuid,
+        org: Option<Uuid>,
+        scope: TokenScope,
+    ) -> Result<(String, Claims), JwtError> {
+        let lifetime = match scope {
+            TokenScope::Full => self.lifetime,
+            TokenScope::Device => DEVICE_TOKEN_LIFETIME,
+        };
         let entry = self
             .keys
             .get(&self.current_kid)
@@ -104,8 +138,9 @@ impl Keyring {
             sub: user_id,
             org,
             iat: now.timestamp(),
-            exp: (now + self.lifetime).timestamp(),
+            exp: (now + lifetime).timestamp(),
             jti: Uuid::now_v7(),
+            scope,
         };
 
         let mut header = Header::new(Algorithm::HS256);
@@ -144,6 +179,29 @@ mod tests {
         assert_eq!(claims.sub, user_id);
         assert_eq!(claims.jti, minted_claims.jti);
         assert_eq!(claims.org, None);
+    }
+
+    #[test]
+    fn a_device_token_is_short_lived_and_says_what_it_is() {
+        let keyring = Keyring::from_single_key("test-signing-key-material", 30);
+        let (token, _) = keyring
+            .mint_scoped(Uuid::now_v7(), None, TokenScope::Device)
+            .unwrap();
+        let claims = keyring.verify(&token).unwrap();
+        assert_eq!(claims.scope, TokenScope::Device);
+        assert_eq!(claims.exp - claims.iat, 3600);
+    }
+
+    #[test]
+    fn a_token_without_a_scope_is_a_full_one_and_an_unknown_scope_is_refused() {
+        let claims = serde_json::json!({
+            "sub": Uuid::nil(), "org": null, "iat": 0, "exp": 0, "jti": Uuid::nil(),
+        });
+        let old: Claims = serde_json::from_value(claims.clone()).unwrap();
+        assert_eq!(old.scope, TokenScope::Full);
+        let mut unknown = claims;
+        unknown["scope"] = "other".into();
+        assert!(serde_json::from_value::<Claims>(unknown).is_err());
     }
 
     #[test]

@@ -8,19 +8,18 @@
 //! drives the request through `dav-server`, honoring soft-delete and per-role
 //! visibility (issue #8). The filesystem backend lives in [`crate::webdav`].
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 use dav_server::DavHandler;
-use tower_governor::key_extractor::{KeyExtractor, SmartIpKeyExtractor};
 
+use crate::auth::extractors::ClientAddress;
 use crate::auth::login_failures::{Admission, LoginFailures};
 use crate::auth::webdav::{authenticate, AuthenticatedWebDavUser, Refusal, WebDavAuthError};
 use crate::domain::audit_log::{audit, AuditContext};
@@ -89,14 +88,8 @@ async fn app_password_auth(
         }
         Err(WebDavAuthError::Missing) => unauthorized_response(),
         Err(WebDavAuthError::Refused(refusal)) => {
-            let address = SmartIpKeyExtractor.extract(&request).ok();
-            // The address may come from a header the client can forge; the
-            // peer is who really connected (the proxy, if there is one).
-            let peer = request
-                .extensions()
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(peer)| peer.ip());
-            record_refusal(&state, &failures, &refusal, address, peer, request_id).await;
+            let client = ClientAddress::of(&request);
+            record_refusal(&state, &failures, &refusal, client, request_id).await;
             unauthorized_response()
         }
         // Not a 401: the client would report, or even forget, a password that
@@ -114,8 +107,7 @@ async fn record_refusal(
     state: &AppState,
     failures: &LoginFailures,
     refusal: &Refusal,
-    address: Option<IpAddr>,
-    peer: Option<IpAddr>,
+    ClientAddress { address, peer }: ClientAddress,
     request_id: Option<uuid::Uuid>,
 ) {
     let reason = refusal.reason;
