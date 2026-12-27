@@ -169,6 +169,36 @@ async fn login_rejects_wrong_password_and_audits_failure() {
     assert_eq!(failure_count, 1, "a failed login should be audited");
 }
 
+/// A password typed into the console's username field stays out of the audit
+/// log, and a NUL there is a wrong name, not a database error.
+#[tokio::test]
+async fn a_failed_console_login_records_only_existing_usernames() {
+    let db = TestDb::create_and_migrate().await;
+    bootstrap_admin(&db.pool, "admin", "correct horse battery staple").await;
+    let store = tower_sessions_sqlx_store::PostgresStore::new(db.pool.clone());
+    let session = tower_sessions::Session::new(None, std::sync::Arc::new(store), None);
+    for username in ["admin", "correct horse battery staple", "ad\0min"] {
+        let result = auth::session::login(&db.pool, &session, username, "x", None).await;
+        assert!(
+            matches!(result, Err(auth::session::LoginError::InvalidCredentials)),
+            "{username:?}"
+        );
+    }
+    let recorded: Vec<_> = login_failures(&db.pool)
+        .await
+        .into_iter()
+        .map(|(_, payload)| payload["username"].clone())
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            "admin".into(),
+            serde_json::Value::Null,
+            serde_json::Value::Null
+        ]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Item 8: audit log entries exist with secrets redacted.
 // ---------------------------------------------------------------------------
