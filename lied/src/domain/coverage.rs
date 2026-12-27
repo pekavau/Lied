@@ -102,7 +102,7 @@ pub struct Conflict {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemCoverage {
-    pub item_id: Uuid,
+    pub collection_item_id: Uuid,
     /// The piece's place in the running order.
     pub position: i32,
     /// The piece's number, as players are called by it (`12`, `12a`).
@@ -432,9 +432,9 @@ async fn query_collection(
 
     let mut items: Vec<ItemCoverage> = Vec::new();
     for row in rows {
-        if items.last().map(|item| item.item_id) != Some(row.item_id) {
+        if items.last().map(|item| item.collection_item_id) != Some(row.item_id) {
             items.push(ItemCoverage {
-                item_id: row.item_id,
+                collection_item_id: row.item_id,
                 position: row.item_position,
                 label: row.item_label,
                 arrangement_id: row.arrangement_id,
@@ -563,9 +563,9 @@ pub async fn for_org(
         ) else {
             continue;
         };
-        if report.items.last().map(|i| i.item_id) != Some(item_id) {
+        if report.items.last().map(|i| i.collection_item_id) != Some(item_id) {
             report.items.push(ItemCoverage {
-                item_id,
+                collection_item_id: item_id,
                 position,
                 label,
                 arrangement_id,

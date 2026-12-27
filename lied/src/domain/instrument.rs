@@ -22,6 +22,7 @@ pub struct Instrument {
     pub transposition: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 /// Sort allowlist for `GET /v1/instruments` (#126): wire name → SQL column.
@@ -69,7 +70,7 @@ pub async fn list_sorted(
     let query = format!(
         r#"
         SELECT id, key, display_name, aliases, family, transposition,
-               created_at, updated_at, count(*) OVER() AS total
+               created_at, updated_at, created_by, count(*) OVER() AS total
         FROM instrument
         WHERE ($3::text IS NULL OR family = $3)
         ORDER BY {sort_column} {direction}, id ASC
@@ -105,6 +106,7 @@ pub async fn list_sorted(
                 transposition: row.try_get("transposition")?,
                 created_at: row.try_get("created_at")?,
                 updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -150,6 +152,7 @@ pub async fn list(
             transposition,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
+            created_by,
             count(*) OVER() as "total!"
         FROM instrument
         ORDER BY display_name ASC, id ASC
@@ -182,6 +185,7 @@ pub async fn list(
             transposition: row.transposition,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            created_by: row.created_by,
         })
         .collect();
 

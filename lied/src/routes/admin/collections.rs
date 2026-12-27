@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::auth::extractors::AuthSession;
 use crate::domain::audit_log::audit;
+use crate::domain::collection::CollectionType;
 use crate::domain::{
     arrangement, collection, collection_item, collection_section, coverage, membership,
     part_assignment, user,
@@ -216,16 +217,15 @@ fn list_url(org_id: Uuid) -> String {
 }
 
 /// Validate a submitted collection type against the domain's vocabulary.
-fn parse_type(raw: Option<String>) -> Option<String> {
-    let value = blank_to_none(raw)?;
-    collection::is_valid_type(&value).then_some(value)
+fn parse_type(raw: Option<String>) -> Option<CollectionType> {
+    CollectionType::parse(&blank_to_none(raw)?)
 }
 
 /// A `<select>` over the collection-type vocabulary, pre-selecting `current`.
-fn type_select(current: Option<&str>) -> maud::Markup {
+fn type_select(current: Option<CollectionType>) -> maud::Markup {
     html! {
         select name="type" {
-            @for t in collection::COLLECTION_TYPES {
+            @for t in CollectionType::ALL {
                 option value=(t) selected[current == Some(*t)] { (t) }
             }
         }
@@ -417,8 +417,7 @@ async fn collection_detail_page(
             Vec::new()
         }
     };
-    let standing =
-        collection_item::Kind::parse(&c.collection_type) == collection_item::Kind::Standing;
+    let standing = c.collection_type == CollectionType::Standing;
     // What a new piece may be numbered: the domain's choices, rendered by
     // `collection_pieces` (#104). A program has none.
     let choices = if standing {
@@ -471,7 +470,7 @@ async fn collection_detail_page(
             (layout::csrf_field(&token))
             input type="hidden" name="expected_version" value=(c.updated_at.timestamp_millis());
             label { "Name " input type="text" name="name" value=(c.name) required; }
-            label { "Type " (type_select(Some(&c.collection_type))) }
+            label { "Type " (type_select(Some(c.collection_type))) }
             label { "Piece numbers " (width_select(c.number_width)) }
             button type="submit" { "Save" }
         }
@@ -641,7 +640,7 @@ async fn create_collection(
         org_id,
         &name,
         &slug,
-        &collection_type,
+        collection_type,
         number_width.unwrap_or(3),
         Some(ctx.user().id),
     )
@@ -739,7 +738,7 @@ async fn update_collection(
         Some(listing::version_of(current.updated_at)),
         collection::CollectionFields {
             name: &name,
-            collection_type: &collection_type,
+            collection_type,
             number_width,
         },
     )

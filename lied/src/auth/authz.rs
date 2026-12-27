@@ -440,6 +440,7 @@ mod tests {
             is_system_admin: false,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            created_by: None,
         };
         assert!(matches!(
             require_system_admin(&user),
@@ -458,6 +459,7 @@ mod tests {
             is_system_admin: true,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            created_by: None,
         };
         assert!(require_system_admin(&user).is_ok());
     }

@@ -22,6 +22,80 @@
 //! ([`crate::listing::stale_or_gone`]). `None` writes unconditionally:
 //! fixtures, and console buttons that carry no version.
 
+/// Define an enum stored as `text` + `CHECK` (CLAUDE.md, Implementation
+/// conventions) from its stored values, which are also its wire values: the
+/// one list behind the Rust type, the JSON, the OpenAPI `enum`, and reading
+/// the column. Bind it as `value.as_str()`; read it with
+/// `column as "column: TheEnum"` or `row.try_get`. A stored value outside the
+/// list (the CHECK and this list have drifted) is a decode error.
+macro_rules! text_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident = $text:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash,
+            serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+        )]
+        pub enum $name {
+            $($(#[$variant_meta])* #[serde(rename = $text)] $variant),+
+        }
+
+        impl $name {
+            /// Every value, in declaration order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            /// The stored and wire form.
+            pub fn as_str(&self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+
+            /// The value `input` names exactly, if any.
+            pub fn parse(input: &str) -> Option<$name> {
+                Self::ALL.iter().copied().find(|v| v.as_str() == input)
+            }
+
+            /// "must be one of: …", for refusing an unknown value.
+            pub fn expected() -> String {
+                let values: Vec<&str> = Self::ALL.iter().map(|v| v.as_str()).collect();
+                format!("must be one of: {}", values.join(", "))
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl sqlx::Type<sqlx::Postgres> for $name {
+            fn type_info() -> sqlx::postgres::PgTypeInfo {
+                <str as sqlx::Type<sqlx::Postgres>>::type_info()
+            }
+
+            fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
+                <str as sqlx::Type<sqlx::Postgres>>::compatible(ty)
+            }
+        }
+
+        impl<'r> sqlx::Decode<'r, sqlx::Postgres> for $name {
+            fn decode(
+                value: sqlx::postgres::PgValueRef<'r>,
+            ) -> Result<Self, sqlx::error::BoxDynError> {
+                let text = <&str as sqlx::Decode<sqlx::Postgres>>::decode(value)?;
+                Self::parse(text).ok_or_else(|| {
+                    format!("{text:?} is not a {}", stringify!($name)).into()
+                })
+            }
+        }
+    };
+}
+
 pub mod access;
 pub mod app_password;
 pub mod arrangement;

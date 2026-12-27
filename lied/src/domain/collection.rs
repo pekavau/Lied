@@ -18,13 +18,15 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-/// The two collection kinds (docs/design.md: `program` | `standing`). Stored as
-/// `text` + `CHECK` per the enum convention; validated before write.
-pub const COLLECTION_TYPES: &[&str] = &["program", "standing"];
-
-/// Whether `value` is a valid collection type.
-pub fn is_valid_type(value: &str) -> bool {
-    COLLECTION_TYPES.contains(&value)
+text_enum! {
+    /// `Collection.type`.
+    pub enum CollectionType {
+        /// A fixed concert sequence: numbers are positions.
+        Program = "program",
+        /// Repertoire drawn from flexibly (a Marschbuch): numbers are labels
+        /// that keep their gaps.
+        Standing = "standing",
+    }
 }
 
 /// Wire representation of a `collection` row. `camelCase` per docs/design.md's
@@ -36,15 +38,16 @@ pub struct Collection {
     pub organization_id: Uuid,
     pub name: String,
     pub slug: String,
-    /// `program` | `standing`.
     #[serde(rename = "type")]
-    pub collection_type: String,
+    pub collection_type: CollectionType,
     /// Digits in the WebDAV folder names of its pieces (`007-…` or
     /// `0007-…`), and so the highest label: 999 or 9999.
     pub number_width: i16,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
+    /// Always `null` on `/v1`, which serves live rows only, so not sent.
+    #[serde(skip)]
     pub deleted_at: Option<DateTime<Utc>>,
 }
 
@@ -104,7 +107,7 @@ pub async fn create(
     organization_id: Uuid,
     name: &str,
     slug: &str,
-    collection_type: &str,
+    collection_type: CollectionType,
     number_width: i16,
     created_by: Option<Uuid>,
 ) -> Result<Collection, CollectionError> {
@@ -115,7 +118,7 @@ pub async fn create(
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING
             id, organization_id, name, slug,
-            type as "collection_type!",
+            type as "collection_type!: CollectionType",
             number_width,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -126,7 +129,7 @@ pub async fn create(
         organization_id,
         name,
         slug,
-        collection_type,
+        collection_type.as_str(),
         number_width,
         created_by,
     )
@@ -144,7 +147,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Collection>, s
         r#"
         SELECT
             id, organization_id, name, slug,
-            type as "collection_type!",
+            type as "collection_type!: CollectionType",
             number_width,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -169,7 +172,7 @@ pub async fn find_by_id_including_deleted(
         r#"
         SELECT
             id, organization_id, name, slug,
-            type as "collection_type!",
+            type as "collection_type!: CollectionType",
             number_width,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -287,7 +290,7 @@ pub async fn list_deleted_for_org(
         r#"
         SELECT
             id, organization_id, name, slug,
-            type as "collection_type!",
+            type as "collection_type!: CollectionType",
             number_width,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -320,7 +323,7 @@ pub async fn list_deleted_for_org(
 #[derive(Debug, Clone, Copy)]
 pub struct CollectionFields<'a> {
     pub name: &'a str,
-    pub collection_type: &'a str,
+    pub collection_type: CollectionType,
     pub number_width: i16,
 }
 
@@ -351,7 +354,7 @@ pub async fn update(
 
     let mut tx = pool.begin().await?;
     let Some(current) = sqlx::query!(
-        r#"SELECT type as "collection_type!", number_width FROM collection
+        r#"SELECT type as "collection_type!: CollectionType", number_width FROM collection
            WHERE id = $1 AND deleted_at IS NULL
              AND ($2::bigint IS NULL OR floor(extract(epoch FROM updated_at) * 1000)::bigint = $2)
            FOR NO KEY UPDATE"#,
@@ -383,7 +386,9 @@ pub async fn update(
             });
         }
     }
-    if current.collection_type == "standing" && fields.collection_type == "program" {
+    if current.collection_type == CollectionType::Standing
+        && fields.collection_type == CollectionType::Program
+    {
         // A program has no sections; dropping them silently would lose the
         // folder's structure, so the archivist deletes them first.
         if !sections.is_empty() {
@@ -400,7 +405,7 @@ pub async fn update(
         WHERE id = $1
         RETURNING
             id, organization_id, name, slug,
-            type as "collection_type!",
+            type as "collection_type!: CollectionType",
             number_width,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -409,7 +414,7 @@ pub async fn update(
         "#,
         id,
         fields.name,
-        fields.collection_type,
+        fields.collection_type.as_str(),
         fields.number_width,
     )
     .fetch_one(&mut *tx)
@@ -454,16 +459,4 @@ pub async fn undelete(pool: &PgPool, id: Uuid) -> Result<bool, CollectionError> 
     .await
     .map_err(map_write_error)?;
     Ok(result.rows_affected() > 0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn type_validation() {
-        assert!(is_valid_type("program"));
-        assert!(is_valid_type("standing"));
-        assert!(!is_valid_type("mixtape"));
-    }
 }

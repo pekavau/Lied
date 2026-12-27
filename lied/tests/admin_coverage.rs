@@ -290,7 +290,7 @@ async fn seed_programme_named(
         org_id,
         name,
         &lied::domain::collection::slugify(name),
-        "program",
+        lied::domain::collection::CollectionType::Program,
         3,
         None,
     )
@@ -313,7 +313,7 @@ async fn seed_programme_named(
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,
@@ -637,7 +637,7 @@ async fn the_dashboard_puts_the_worst_covered_programme_first() {
         fx.org_id,
         "Aaa Empty Book",
         "aaa-empty-book",
-        "standing",
+        lied::domain::collection::CollectionType::Standing,
         3,
         None,
     )

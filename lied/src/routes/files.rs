@@ -63,18 +63,19 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// Metadata about a stored file (score or voice).
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = File)]
 pub(crate) struct FileResponse {
     pub id: Uuid,
     pub arrangement_id: Uuid,
     pub voice_id: Option<Uuid>,
     pub name: String,
-    pub format: String,
+    pub format: file::FileFormat,
     pub mime_type: String,
     pub derived_from_file_id: Option<Uuid>,
-    pub conversion_quality: Option<String>,
+    pub conversion_quality: Option<file::ConversionQuality>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<file::File> for FileResponse {
@@ -90,7 +91,7 @@ impl From<file::File> for FileResponse {
             conversion_quality: f.conversion_quality,
             created_at: f.created_at,
             updated_at: f.updated_at,
-            deleted_at: f.deleted_at,
+            created_by: f.created_by,
         }
     }
 }
@@ -559,18 +560,16 @@ struct ListQuery {
     sort: Option<String>,
 }
 
-/// The `format` filter's value: one of [`file::FORMATS`], or empty for none.
-fn format_filter(filters: &[(String, String)]) -> Result<Option<&str>, AppError> {
+/// The `format` filter's value: a [`file::FileFormat`], or empty for none.
+fn format_filter(filters: &[(String, String)]) -> Result<Option<file::FileFormat>, AppError> {
     let Some((_, value)) = filters.iter().find(|(field, _)| field == "format") else {
         return Ok(None);
     };
     match value.as_str() {
         "" => Ok(None),
-        value if file::FORMATS.contains(&value) => Ok(Some(value)),
-        _ => Err(AppError::field(
-            "filter[format]",
-            &format!("must be one of: {}", file::FORMATS.join(", ")),
-        )),
+        value => file::FileFormat::parse(value)
+            .map(Some)
+            .ok_or_else(|| AppError::field("filter[format]", &file::FileFormat::expected())),
     }
 }
 

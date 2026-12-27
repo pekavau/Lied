@@ -213,7 +213,7 @@ async fn seed(state: &AppState) -> Fixture {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,
@@ -527,7 +527,7 @@ async fn archivist_uploads_replaces_deletes_and_restores_a_score_file() {
     assert_eq!(files.len(), 1);
     let original = files[0].clone();
     assert_eq!(original.name, "score");
-    assert_eq!(original.format, "pdf");
+    assert_eq!(original.format, lied::domain::file::FileFormat::Pdf);
     assert_eq!(audit_count(&ctx.pool, "file.create").await, 1);
 
     // The list surfaces the transparency columns (format / MIME / size).
@@ -1061,7 +1061,7 @@ async fn a_file_id_from_another_org_is_not_found() {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,
@@ -1078,7 +1078,7 @@ async fn a_file_id_from_another_org_is_not_found() {
             arrangement_id: other_arr,
             voice_id: None,
             name: "secret",
-            format: "pdf",
+            format: lied::domain::file::FileFormat::Pdf,
             mime_type: "application/pdf",
             derived_from_file_id: None,
             conversion_quality: None,

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::auth::extractors::BearerOrSession;
 use crate::domain::access;
+use crate::domain::collection::CollectionType;
 use crate::domain::membership::{self, Role};
 use crate::domain::user::User;
 use crate::error::AppError;
@@ -53,7 +54,7 @@ pub(crate) struct MeMembership {
 /// The caller and their memberships.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MeResponse {
+pub(crate) struct Me {
     pub user: User,
     /// Every organization the caller is a member of, ordered by organization
     /// name; empty for a guest or a system admin without memberships. Not
@@ -72,14 +73,14 @@ pub(crate) struct MeResponse {
     summary = "Who am I",
     security(("bearer" = []), ("session" = [])),
     responses(
-        (status = 200, description = "The caller and their memberships", body = MeResponse),
+        (status = 200, description = "The caller and their memberships", body = Me),
         CommonErrors,
     )
 )]
 async fn get_me(
     auth: BearerOrSession,
     State(state): State<AppState>,
-) -> Result<Json<MeResponse>, AppError> {
+) -> Result<Json<Me>, AppError> {
     let memberships = membership::list_for_user(&state.db, auth.user.id)
         .await?
         .into_iter()
@@ -96,7 +97,7 @@ async fn get_me(
             principal_instrument_ids: m.principal_instrument_ids,
         })
         .collect();
-    Ok(Json(MeResponse {
+    Ok(Json(Me {
         user: auth.user,
         memberships,
     }))
@@ -110,9 +111,8 @@ async fn get_me(
 pub(crate) struct MyPartCollection {
     pub id: Uuid,
     pub name: String,
-    /// `program` or `standing`.
     #[serde(rename = "type")]
-    pub collection_type: String,
+    pub collection_type: CollectionType,
 }
 
 /// The piece's place in the collection.

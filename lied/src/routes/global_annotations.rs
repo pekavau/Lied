@@ -24,7 +24,9 @@ use uuid::Uuid;
 use crate::auth::authz::require_org_capability_v1;
 use crate::auth::extractors::BearerOrSession;
 use crate::domain::audit_log::{audit, AuditContext};
-use crate::domain::global_annotation::{self, GlobalAnnotation, GlobalAnnotationError, WriteError};
+use crate::domain::global_annotation::{
+    self, AnnotationType, GlobalAnnotation, GlobalAnnotationError, WriteError,
+};
 use crate::domain::membership::Role;
 use crate::error::AppError;
 use crate::listing::{self, etag_response, etag_response_status};
@@ -51,9 +53,6 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 fn domain_error(err: GlobalAnnotationError) -> AppError {
     match err {
-        GlobalAnnotationError::InvalidType => {
-            AppError::field("type", &global_annotation::invalid_type_message())
-        }
         GlobalAnnotationError::EmptyContent => {
             AppError::field("content", "content must not be empty")
         }
@@ -158,16 +157,13 @@ async fn list_annotations(
         .unwrap_or(global_annotation::SortField::CreatedAt);
     let filters = listing::resolve_filters(&raw_filters, global_annotation::FILTER_ALLOWLIST)
         .map_err(AppError::Validation)?;
-    let type_filter = filters
-        .iter()
-        .find(|(field, _)| field == "type")
-        .map(|(_, value)| value.as_str());
-    if type_filter.is_some_and(|t| !global_annotation::is_valid_type(t)) {
-        return Err(AppError::field(
-            "filter[type]",
-            &global_annotation::invalid_type_message(),
-        ));
-    }
+    let type_filter = match filters.iter().find(|(field, _)| field == "type") {
+        None => None,
+        Some((_, value)) => Some(
+            AnnotationType::parse(value)
+                .ok_or_else(|| AppError::field("filter[type]", &AnnotationType::expected()))?,
+        ),
+    };
 
     let (items, total) = global_annotation::list_for_arrangement(
         &state.db,
@@ -191,9 +187,8 @@ async fn list_annotations(
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateAnnotationRequest {
-    /// One of `tempo`, `dynamics`, `articulation`, `structure`, `general`.
     #[serde(rename = "type")]
-    annotation_type: String,
+    annotation_type: AnnotationType,
     /// The annotation itself, e.g. "bar 112: cut to the coda".
     content: String,
 }
@@ -236,7 +231,7 @@ async fn create_annotation(
         Uuid::now_v7(),
         arrangement_id,
         auth.user.id,
-        &body.annotation_type,
+        body.annotation_type,
         &body.content,
     )
     .await
@@ -303,7 +298,7 @@ async fn get_annotation(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateAnnotationRequest {
     #[serde(rename = "type")]
-    annotation_type: Option<String>,
+    annotation_type: Option<AnnotationType>,
     content: Option<String>,
 }
 
@@ -350,22 +345,12 @@ async fn update_annotation(
     // everyone else holding the current ETag.
     let changes_type = body
         .annotation_type
-        .as_deref()
         .is_some_and(|t| t != current.annotation_type);
     let changes_content = body
         .content
         .as_deref()
         .is_some_and(|c| c != current.content);
     if !changes_type && !changes_content {
-        // Still validate what was sent: an invalid value is an error even if
-        // it would not change anything.
-        if body
-            .annotation_type
-            .as_deref()
-            .is_some_and(|t| !global_annotation::is_valid_type(t))
-        {
-            return Err(domain_error(GlobalAnnotationError::InvalidType));
-        }
         let updated_at = current.updated_at;
         return Ok(etag_response(current, updated_at));
     }
@@ -374,7 +359,7 @@ async fn update_annotation(
         &state.db,
         id,
         expected,
-        body.annotation_type.as_deref(),
+        body.annotation_type,
         body.content.as_deref(),
     )
     .await

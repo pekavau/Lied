@@ -558,7 +558,7 @@ async fn swap_item(
                 "collection_item.swap",
                 "collection_item",
                 Some(item_id),
-                serde_json::json!({ "collectionId": collection_id, "withItemId": with_item_id }),
+                serde_json::json!({ "collectionId": collection_id, "withCollectionItemId": with_item_id }),
             )
             .await;
             Redirect::to(&detail_url(org_id, collection_id)).into_response()
@@ -693,7 +693,7 @@ async fn render_renumber(
                     tbody {
                         @for change in &changes {
                             tr {
-                                td { (titles.get(&change.item_id).map(String::as_str).unwrap_or("?")) }
+                                td { (titles.get(&change.collection_item_id).map(String::as_str).unwrap_or("?")) }
                                 td { (change.from) }
                                 td { (change.to) }
                             }

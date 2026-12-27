@@ -27,6 +27,7 @@ pub struct Organization {
     pub musicians_read_archive: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -69,7 +70,8 @@ pub async fn create(
         RETURNING
             id, name, slug, musicians_read_archive,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         name,
@@ -87,6 +89,7 @@ pub async fn create(
         musicians_read_archive: row.musicians_read_archive,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     })
 }
 
@@ -97,7 +100,8 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Organization>,
         SELECT
             id, name, slug, musicians_read_archive,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         FROM organization
         WHERE id = $1
         "#,
@@ -113,6 +117,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Organization>,
         musicians_read_archive: row.musicians_read_archive,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     }))
 }
 
@@ -173,6 +178,7 @@ pub async fn list(
             id, name, slug, musicians_read_archive,
             created_at,
             updated_at,
+            created_by,
             count(*) OVER() as total
         FROM organization
         WHERE ($3::text IS NULL OR name ILIKE '%' || $3 || '%')
@@ -218,6 +224,7 @@ pub async fn list(
                 musicians_read_archive: row.try_get("musicians_read_archive")?,
                 created_at: row.try_get("created_at")?,
                 updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -243,7 +250,8 @@ pub async fn update_name(
         RETURNING
             id, name, slug, musicians_read_archive,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         name,
@@ -259,6 +267,7 @@ pub async fn update_name(
         musicians_read_archive: row.musicians_read_archive,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     }))
 }
 
@@ -281,7 +290,8 @@ pub async fn set_musicians_read_archive(
         RETURNING
             id, name, slug, musicians_read_archive,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         value,
@@ -297,6 +307,7 @@ pub async fn set_musicians_read_archive(
         musicians_read_archive: row.musicians_read_archive,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     }))
 }
 

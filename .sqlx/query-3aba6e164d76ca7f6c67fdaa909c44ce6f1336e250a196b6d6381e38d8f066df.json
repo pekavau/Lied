@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT type as \"collection_type!: Kind\", number_width FROM collection\n           WHERE id = $1 AND deleted_at IS NULL\n           FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "collection_type!: Kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "number_width",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3aba6e164d76ca7f6c67fdaa909c44ce6f1336e250a196b6d6381e38d8f066df"
+}

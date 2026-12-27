@@ -137,7 +137,7 @@ async fn create_arrangement(pool: &PgPool, org_id: Uuid, title: &str) -> Uuid {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,

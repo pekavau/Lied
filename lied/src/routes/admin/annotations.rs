@@ -25,7 +25,9 @@ use uuid::Uuid;
 
 use crate::auth::extractors::AuthSession;
 use crate::domain::audit_log::audit;
-use crate::domain::global_annotation::{self, GlobalAnnotation, GlobalAnnotationError, WriteError};
+use crate::domain::global_annotation::{
+    self, AnnotationType, GlobalAnnotation, GlobalAnnotationError, WriteError,
+};
 use crate::routes::admin::arrangements::{audit_ctx, csrf_token, scoped_arrangement};
 use crate::routes::admin::console::{self, ConsoleCtx, Section};
 use crate::routes::admin::layout;
@@ -70,35 +72,43 @@ fn annotation_url(org_id: Uuid, arr_id: Uuid, id: Uuid) -> String {
 }
 
 /// A human label for a type value.
-fn type_label(value: &str) -> &str {
+fn type_label(value: AnnotationType) -> &'static str {
     match value {
-        "tempo" => "Tempo",
-        "dynamics" => "Dynamics",
-        "articulation" => "Articulation",
-        "structure" => "Structure (cuts, repeats)",
-        "general" => "General",
-        other => other,
+        AnnotationType::Tempo => "Tempo",
+        AnnotationType::Dynamics => "Dynamics",
+        AnnotationType::Articulation => "Articulation",
+        AnnotationType::Structure => "Structure (cuts, repeats)",
+        AnnotationType::General => "General",
     }
 }
 
-fn type_select(current: Option<&str>) -> Markup {
+fn type_select(current: Option<AnnotationType>) -> Markup {
     html! {
         select name="type" required {
-            @for t in global_annotation::TYPES {
-                option value=(t) selected[current == Some(*t)] { (type_label(t)) }
+            @for t in AnnotationType::ALL {
+                option value=(t) selected[current == Some(*t)] { (type_label(*t)) }
             }
         }
     }
 }
 
+/// The type the form chose, or the page asking for one.
+fn chosen_type(ctx: &ConsoleCtx, form: &AnnotationForm) -> Result<AnnotationType, Response> {
+    form.annotation_type
+        .as_deref()
+        .and_then(AnnotationType::parse)
+        .ok_or_else(|| {
+            error_page(
+                ctx,
+                StatusCode::BAD_REQUEST,
+                "Choose a type for the annotation.",
+            )
+        })
+}
+
 /// Map a domain refusal to the page the archivist sees.
 fn refusal(ctx: &ConsoleCtx, err: GlobalAnnotationError) -> Response {
     match err {
-        GlobalAnnotationError::InvalidType => error_page(
-            ctx,
-            StatusCode::BAD_REQUEST,
-            "Choose a type for the annotation.",
-        ),
         GlobalAnnotationError::EmptyContent => error_page(
             ctx,
             StatusCode::BAD_REQUEST,
@@ -164,7 +174,7 @@ pub(crate) fn section(
                     tbody {
                         @for a in annotations {
                             tr {
-                                td { (type_label(&a.annotation_type)) }
+                                td { (type_label(a.annotation_type)) }
                                 td { (a.content) }
                                 td { (a.author_display_name) }
                                 td { (layout::utc_time(a.updated_at)) }
@@ -194,7 +204,7 @@ pub(crate) fn section(
                 h3 { "Add an annotation" }
                 form method="post" action=(format!("{}/annotations", arrangement_url(org_id, arr_id))) {
                     (layout::csrf_field(token))
-                    label { "Type " (type_select(Some("general"))) }
+                    label { "Type " (type_select(Some(AnnotationType::General))) }
                     label { "Annotation " textarea name="content" rows="3" required {} }
                     button type="submit" { "Add annotation" }
                 }
@@ -283,12 +293,16 @@ async fn create_annotation(
             );
         }
     }
+    let annotation_type = match chosen_type(&ctx, &form) {
+        Ok(annotation_type) => annotation_type,
+        Err(page) => return page,
+    };
     let created = match global_annotation::create(
         &state.db,
         Uuid::now_v7(),
         arr_id,
         ctx.user().id,
-        form.annotation_type.as_deref().unwrap_or(""),
+        annotation_type,
         &normalize_newlines(form.content.as_deref().unwrap_or("")),
     )
     .await
@@ -341,7 +355,7 @@ async fn edit_page(
         form method="post" action=(&url) {
             (layout::csrf_field(&token))
             input type="hidden" name="expected_version" value=(version);
-            label { "Type " (type_select(Some(&a.annotation_type))) }
+            label { "Type " (type_select(Some(a.annotation_type))) }
             // The HTML parser drops one newline straight after <textarea>, so
             // emit one: content that itself starts with a newline keeps it.
             label { "Annotation " textarea name="content" rows="4" required { "\n" (a.content) } }
@@ -382,7 +396,10 @@ async fn update_annotation(
     // refuse it. Browsers submit textarea line breaks as CRLF; store LF, or
     // saving a note that came in over /v1 would rewrite every line ending
     // nobody touched.
-    let annotation_type = form.annotation_type.clone().unwrap_or_default();
+    let annotation_type = match chosen_type(&ctx, &form) {
+        Ok(annotation_type) => annotation_type,
+        Err(page) => return page,
+    };
     let content = normalize_newlines(form.content.as_deref().unwrap_or(""));
     if annotation_type == current.annotation_type && content == current.content {
         // Nothing changed: no write, no new version, no audit row.
@@ -392,7 +409,7 @@ async fn update_annotation(
         &state.db,
         id,
         expected,
-        Some(&annotation_type),
+        Some(annotation_type),
         Some(&content),
     )
     .await
@@ -514,7 +531,7 @@ async fn overview_page(
                         @let a = &row.annotation;
                         tr {
                             td { a href=(arrangement_url(org_id, a.arrangement_id)) { (row.arrangement_title) } }
-                            td { (type_label(&a.annotation_type)) }
+                            td { (type_label(a.annotation_type)) }
                             td { (a.content) }
                             td { (a.author_display_name) }
                             td { (layout::utc_time(a.updated_at)) }
@@ -541,12 +558,5 @@ mod tests {
     fn textarea_line_endings_are_stored_as_lf() {
         assert_eq!(normalize_newlines("a\r\nb\rc\nd"), "a\nb\nc\nd");
         assert_eq!(normalize_newlines("plain"), "plain");
-    }
-
-    #[test]
-    fn every_type_has_a_label() {
-        for t in global_annotation::TYPES {
-            assert_ne!(type_label(t), *t, "{t} falls through to the raw value");
-        }
     }
 }

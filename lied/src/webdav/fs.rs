@@ -524,7 +524,7 @@ impl LiedFs {
             let Some(filename) = file::webdav_filename(&f.name, &f.mime_type) else {
                 continue;
             };
-            let (_fmt, ext) = file::format_and_ext_for_mime(&f.mime_type).unwrap_or(("", ""));
+            let ext = file::format_and_ext_for_mime(&f.mime_type).map_or("", |(_, ext)| ext);
             let key = file::derived_key(org_slug, arr_slug, voice_slug, &f.name, ext);
             // Best-effort size; a listing shouldn't fail if a HEAD hiccups.
             let head = storage::head_object(&self.state.s3, self.bucket(), &key)
@@ -1084,7 +1084,7 @@ enum WriteTarget {
         arr_id: Uuid,
         voice_id: Option<Uuid>,
         name: String,
-        format: &'static str,
+        format: file::FileFormat,
         mime: &'static str,
         key: String,
     },
@@ -1245,27 +1245,21 @@ async fn commit_write(
             mime,
             key,
         } => {
-            let existing = match file::find_by_location(
-                &fs.state.db,
-                *arr_id,
-                *voice_id,
-                name,
-                format,
-            )
-            .await
-            {
-                Ok(found) => found,
-                Err(e) => {
-                    writer.abort().await;
-                    return Err(db_err(e));
-                }
-            };
+            let existing =
+                match file::find_by_location(&fs.state.db, *arr_id, *voice_id, name, *format).await
+                {
+                    Ok(found) => found,
+                    Err(e) => {
+                        writer.abort().await;
+                        return Err(db_err(e));
+                    }
+                };
             let new_id = Uuid::now_v7();
             let new = file::NewFile {
                 arrangement_id: *arr_id,
                 voice_id: *voice_id,
                 name,
-                format,
+                format: *format,
                 mime_type: mime,
                 derived_from_file_id: None,
                 conversion_quality: None,
@@ -1501,7 +1495,7 @@ impl LiedFs {
                 ..
             } => {
                 let existing =
-                    file::find_by_location(&self.state.db, *arr_id, *voice_id, name, format)
+                    file::find_by_location(&self.state.db, *arr_id, *voice_id, name, *format)
                         .await
                         .map_err(db_err)?;
                 if existing.is_none()

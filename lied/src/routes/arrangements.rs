@@ -440,6 +440,7 @@ async fn delete_work(
 /// `null`.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = Arrangement)]
 pub(crate) struct ArrangementResponse {
     pub id: Uuid,
     pub organization_id: Uuid,
@@ -456,14 +457,14 @@ pub(crate) struct ArrangementResponse {
     pub license_notes: Option<String>,
     /// `null` for a guest.
     pub copy_count_allowed: Option<i32>,
-    pub status: String,
+    pub status: arrangement::ArrangementStatus,
     pub duration_seconds: Option<i32>,
     pub difficulty: Option<i16>,
     pub difficulty_ratings: Option<serde_json::Value>,
     pub difficulty_notes: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<arrangement::Arrangement> for ArrangementResponse {
@@ -487,7 +488,7 @@ impl From<arrangement::Arrangement> for ArrangementResponse {
             difficulty_notes: a.difficulty_notes,
             created_at: a.created_at,
             updated_at: a.updated_at,
-            deleted_at: a.deleted_at,
+            created_by: a.created_by,
         }
     }
 }
@@ -519,7 +520,7 @@ struct CreateArrangementRequest {
     purchase_date: Option<chrono::NaiveDate>,
     license_notes: Option<String>,
     copy_count_allowed: Option<i32>,
-    status: Option<String>,
+    status: Option<arrangement::ArrangementStatus>,
     duration_seconds: Option<i32>,
     difficulty: Option<i16>,
     difficulty_ratings: Option<serde_json::Value>,
@@ -533,7 +534,7 @@ struct CreateArrangementRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateArrangementRequest {
     title: Option<String>,
-    status: Option<String>,
+    status: Option<arrangement::ArrangementStatus>,
     #[serde(default, deserialize_with = "present_or_null")]
     #[schema(value_type = Option<Uuid>, nullable)]
     work_id: Option<Option<Uuid>>,
@@ -796,7 +797,9 @@ async fn create_arrangement(
 
     let id = Uuid::now_v7();
     let slug = arrangement::slugify(&body.title);
-    let status = body.status.as_deref().unwrap_or("active");
+    let status = body
+        .status
+        .unwrap_or(arrangement::ArrangementStatus::Active);
 
     let fields = arrangement::ArrangementFields {
         title: &body.title,
@@ -948,7 +951,7 @@ async fn update_arrangement(
     listing::require_if_match(&headers, current.updated_at)?;
 
     let title = body.title.unwrap_or_else(|| current.title.clone());
-    let status = body.status.unwrap_or_else(|| current.status.clone());
+    let status = body.status.unwrap_or(current.status);
     let work_id = body.work_id.unwrap_or(current.work_id);
     let instrumentation = body
         .instrumentation
@@ -1001,7 +1004,7 @@ async fn update_arrangement(
         purchase_date,
         license_notes: license_notes.as_deref(),
         copy_count_allowed,
-        status: &status,
+        status,
         duration_seconds,
         difficulty,
         difficulty_ratings,
@@ -1170,6 +1173,7 @@ async fn undelete_arrangement(
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = Voice)]
 pub(crate) struct VoiceResponse {
     pub id: Uuid,
     pub arrangement_id: Uuid,
@@ -1184,7 +1188,7 @@ pub(crate) struct VoiceResponse {
     pub part_number: Option<i16>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<voice::Voice> for VoiceResponse {
@@ -1198,7 +1202,7 @@ impl From<voice::Voice> for VoiceResponse {
             part_number: v.part_number,
             created_at: v.created_at,
             updated_at: v.updated_at,
-            deleted_at: v.deleted_at,
+            created_by: v.created_by,
         }
     }
 }
@@ -1746,6 +1750,7 @@ async fn undelete_voice(
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = Tag)]
 pub(crate) struct TagResponse {
     pub id: Uuid,
     pub organization_id: Uuid,
@@ -1753,7 +1758,7 @@ pub(crate) struct TagResponse {
     pub kind: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<tag::Tag> for TagResponse {
@@ -1765,7 +1770,7 @@ impl From<tag::Tag> for TagResponse {
             kind: t.kind,
             created_at: t.created_at,
             updated_at: t.updated_at,
-            deleted_at: t.deleted_at,
+            created_by: t.created_by,
         }
     }
 }
@@ -2258,7 +2263,7 @@ struct AttachTagRequest {
     security(("bearer" = []), ("session" = [])),
     request_body = AttachTagRequest,
     responses(
-        (status = 201, description = "Tag attached"),
+        (status = 204, description = "Tag attached"),
         CommonErrors,
         JsonBodyErrors,
         Validation400,
@@ -2303,7 +2308,7 @@ async fn attach_tag(
     )
     .await;
 
-    Ok(StatusCode::CREATED)
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Detach a tag from an arrangement (owner/archivist only).

@@ -1188,7 +1188,7 @@ The type of a collection decides what its numbers mean.
   start, and the empty one's start remains an allowed label. It is the one
   operation that changes printed numbers, so it is a separate action,
   audited, and previewed before it runs:
-  `GET …/collections/{collectionId}/renumber` returns every piece's old and
+  `GET …/collections/{collectionId}/renumber/preview` returns every piece's old and
   new label and every section's old and new start (`sectionChanges`), plus
   a `previewToken` (a hash of the current pieces, labels and section
   starts), and `POST …/renumber` applies only that token, a 409 if the

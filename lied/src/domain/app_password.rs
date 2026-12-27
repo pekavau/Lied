@@ -15,7 +15,7 @@ use uuid::Uuid;
 /// creation" rule.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct AppPasswordSummary {
+pub struct AppPassword {
     pub id: Uuid,
     pub name: String,
     pub prefix: String,
@@ -62,7 +62,7 @@ pub async fn create(
     name: &str,
     hash: &str,
     prefix: &str,
-) -> Result<AppPasswordSummary, AppPasswordError> {
+) -> Result<AppPassword, AppPasswordError> {
     let row = sqlx::query!(
         r#"
         INSERT INTO app_password (id, user_id, name, hash, prefix)
@@ -83,7 +83,7 @@ pub async fn create(
     .await
     .map_err(map_insert_error)?;
 
-    Ok(AppPasswordSummary {
+    Ok(AppPassword {
         id: row.id,
         name: row.name,
         prefix: row.prefix,
@@ -102,7 +102,7 @@ pub async fn issue(
     pool: &PgPool,
     user_id: Uuid,
     name: &str,
-) -> Result<(AppPasswordSummary, String), AppPasswordError> {
+) -> Result<(AppPassword, String), AppPasswordError> {
     let generated =
         crate::auth::app_password::generate().map_err(|_| AppPasswordError::Generate)?;
     let summary = create(
@@ -118,10 +118,7 @@ pub async fn issue(
 }
 
 /// List all app passwords (active and revoked) for a user, newest first.
-pub async fn list_for_user(
-    pool: &PgPool,
-    user_id: Uuid,
-) -> Result<Vec<AppPasswordSummary>, sqlx::Error> {
+pub async fn list_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<AppPassword>, sqlx::Error> {
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -140,7 +137,7 @@ pub async fn list_for_user(
 
     Ok(rows
         .into_iter()
-        .map(|row| AppPasswordSummary {
+        .map(|row| AppPassword {
             id: row.id,
             name: row.name,
             prefix: row.prefix,
