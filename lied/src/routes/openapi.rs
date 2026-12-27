@@ -21,6 +21,11 @@ use utoipa::Modify;
 ///   made with it must also send the `HX-CSRF` header (issue #72)
 pub struct SecurityAddon;
 
+const BEARER_SCHEME_DESCRIPTION: &str = "Token from `POST /v1/tokens`. One obtained with an \
+    app password (`scope: device`) is accepted only by `GET /v1/me`, `GET /v1/me/parts` and the \
+    download of a voice file its user is assigned to; everywhere else it is a 403 \
+    (`https://lied/errors/device-token-not-allowed`).";
+
 /// The `session` scheme's description: the CSRF rule a cookie client must
 /// follow is part of how the scheme is used, so it lives on the scheme.
 const SESSION_SCHEME_DESCRIPTION: &str = "Session cookie set by `/admin/login`. \
@@ -42,6 +47,7 @@ impl Modify for SecurityAddon {
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Bearer)
                     .bearer_format("JWT")
+                    .description(Some(BEARER_SCHEME_DESCRIPTION))
                     .build(),
             ),
         );
@@ -203,7 +209,7 @@ pub enum Range416 {
         (name = "instruments",   description = "Instrument controlled vocabulary (instance-wide)"),
         (name = "auth",          description = "Bearer-token minting"),
         (name = "me",            description = "The caller: who they are and where they belong"),
-        (name = "app-passwords", description = "WebDAV app-password credentials"),
+        (name = "app-passwords", description = "App passwords: per-device credentials for WebDAV and device tokens"),
         (name = "organizations", description = "Organizations"),
         (name = "users",         description = "User accounts (system-admin)"),
         (name = "members",       description = "Organization memberships"),

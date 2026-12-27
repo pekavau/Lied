@@ -2758,3 +2758,43 @@ async fn a_live_file_whose_content_was_stored_over_can_be_repaired() {
     let restored = format!("{files}/{}", restored["id"].as_str().unwrap());
     assert_eq!(content(&ctx, &token, &restored).await, b"%PDF mine");
 }
+
+/// #147: a device token downloads its user's own parts and nothing else, even
+/// for an archivist, who reads and writes everything with a full token.
+#[tokio::test]
+async fn a_device_token_downloads_only_the_users_own_parts() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    let p = seed_part_with_files(&ctx).await;
+    let arch = ctx.state.jwt_keyring.verify(&p.archivist).unwrap().sub;
+    let (device, _) = ctx
+        .state
+        .jwt_keyring
+        .mint_scoped(arch, None, lied::auth::jwt::TokenScope::Device)
+        .unwrap();
+    let annas = upload_pdf(&ctx, &p.archivist, &p.files, b"%PDF anna").await;
+    let own_voice = seed_voice(&ctx.state, p.arrangement, "Flute 2").await;
+    let own_files = p
+        .files
+        .replace(&p.voice.to_string(), &own_voice.to_string());
+    let own = upload_pdf(&ctx, &p.archivist, &own_files, b"%PDF own").await;
+    let (annas, own) = (format!("{}/{annas}", p.files), format!("{own_files}/{own}"));
+    let status = |uri: String| {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .header("authorization", format!("Bearer {device}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let app = ctx.app.clone();
+        async move { app.oneshot(request).await.unwrap().status().as_u16() }
+    };
+
+    assert_eq!(status(own.clone()).await, 403, "not assigned yet");
+    let (_, item) = seed_program_item(&ctx.state, p.org, p.arrangement).await;
+    assign(&ctx.state, item, own_voice, arch).await;
+    assert_eq!(content(&ctx, &device, &own).await, b"%PDF own");
+    let (_, page) = my_parts(&ctx, &device, "").await;
+    assert_eq!(page["total"], 1, "{page}");
+
+    assert_eq!(status(annas.clone()).await, 403);
+    assert_eq!(content(&ctx, &p.archivist, &annas).await, b"%PDF anna");
+}

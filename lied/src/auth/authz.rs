@@ -25,6 +25,7 @@
 use uuid::Uuid;
 
 use crate::auth::extractors::{AuthSession, BearerOrSession};
+use crate::auth::jwt::TokenScope;
 use crate::domain::access::{self, ReadScope};
 use crate::domain::membership::{self, Role};
 use crate::domain::user::User;
@@ -118,6 +119,10 @@ async fn caller_scope(
     auth: &BearerOrSession,
     organization_id: Uuid,
 ) -> Result<ReadScope, AppError> {
+    // A device reads its user's own parts and no more (#147).
+    if auth.scope == TokenScope::Device {
+        return Ok(ReadScope::Restricted);
+    }
     // `read_scope` already raises a system admin to staff in an existing org
     // (`access::role_with_admin`). For a missing org a system admin still
     // proceeds, so the handler answers `404` as it would for an owner.

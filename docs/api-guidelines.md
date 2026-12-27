@@ -54,6 +54,8 @@ one `routes!(…)`; the module's router is merged into `v1::api_router`.
   cookie-authenticated writes (design.md, CSRF), so a handler that reads the
   session itself must check it the same way (`csrf::verify_header`, as
   `POST /v1/tokens` does through its `SessionCsrf` guard).
+  A device token (#147) is refused by every operation that is not in
+  `DEVICE_OPERATIONS`; add one there only if a reader app needs it.
 - **Success responses.** At least one `2xx`
   (`every_operation_has_at_least_one_2xx_response`). Lists return
   `body = inline(Page<T>)`; single-entity reads and writes declare the `ETag`

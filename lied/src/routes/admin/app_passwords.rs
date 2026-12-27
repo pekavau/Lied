@@ -1,4 +1,4 @@
-//! `/admin/app-passwords` — the caller's own WebDAV app passwords (issue #88).
+//! `/admin/app-passwords` — the caller's own app passwords (issue #88).
 //!
 //! WebDAV is how musicians reach their parts, and an app password is how they
 //! authenticate to it. Before this page the only way to mint one was

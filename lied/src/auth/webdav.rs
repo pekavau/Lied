@@ -91,18 +91,8 @@ pub async fn authenticate(
         }));
     };
 
-    let prefix = prefix_of(&token);
-    let candidates =
-        app_password_repo::find_candidates_by_prefix(pool, candidate_user.id, &prefix).await?;
-
-    // A revoked one is told by its prefix alone. Verifying it would cost an
-    // argon2 hash per request, for as long as a lost device keeps retrying.
-    let only_revoked = !candidates.is_empty() && candidates.iter().all(|c| c.revoked);
-
-    for candidate in candidates.into_iter().filter(|c| !c.revoked) {
-        if verify_token(&token, &candidate.hash).unwrap_or(false) {
-            app_password_repo::touch_last_used(pool, candidate.id).await?;
-
+    match check_app_password(pool, candidate_user.id, &token).await? {
+        Ok(app_password_id) => {
             audit(
                 pool,
                 &AuditContext {
@@ -112,31 +102,58 @@ pub async fn authenticate(
                 },
                 "auth.app_password_used",
                 "app_password",
-                Some(candidate.id),
+                Some(app_password_id),
                 serde_json::json!({ "username": candidate_user.username }),
             )
             .await;
-
-            return Ok(AuthenticatedWebDavUser {
+            Ok(AuthenticatedWebDavUser {
                 user_id: candidate_user.id,
                 username: candidate_user.username,
-            });
+            })
+        }
+        Err(reason) => Err(WebDavAuthError::Refused(Refusal {
+            user_id: Some(candidate_user.id),
+            username: Some(candidate_user.username),
+            reason,
+        })),
+    }
+}
+
+/// Whether `token` is a live app password of the user: its id, with
+/// `last_used_at` stamped, or a stable word for why it is refused. Shared by
+/// WebDAV and `POST /v1/tokens` (#147); the caller audits.
+pub async fn check_app_password(
+    pool: &PgPool,
+    user_id: Uuid,
+    token: &str,
+) -> Result<Result<Uuid, &'static str>, sqlx::Error> {
+    // Postgres text cannot hold a NUL, and no app password has one: querying
+    // with it would fail for existing users only, and so tell them apart.
+    if token.contains('\0') {
+        return Ok(Err("wrong_app_password"));
+    }
+    let prefix = prefix_of(token);
+    let candidates = app_password_repo::find_candidates_by_prefix(pool, user_id, &prefix).await?;
+
+    // A revoked one is told by its prefix alone. Verifying it would cost an
+    // argon2 hash per request, for as long as a lost device keeps retrying.
+    let only_revoked = !candidates.is_empty() && candidates.iter().all(|c| c.revoked);
+
+    for candidate in candidates.into_iter().filter(|c| !c.revoked) {
+        if verify_token(token, &candidate.hash).unwrap_or(false) {
+            app_password_repo::touch_last_used(pool, candidate.id).await?;
+            return Ok(Ok(candidate.id));
         }
     }
 
     // The account password, or an app password a client has mangled, does not
     // even look like one: a different mistake from a wrong or shortened one.
-    let reason = if only_revoked {
+    Ok(Err(if only_revoked {
         "revoked"
     } else if token.starts_with(TOKEN_PREFIX) {
         "wrong_app_password"
     } else {
         "not_an_app_password"
-    };
-    Err(WebDavAuthError::Refused(Refusal {
-        user_id: Some(candidate_user.id),
-        username: Some(candidate_user.username),
-        reason,
     }))
 }
 
