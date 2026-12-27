@@ -73,7 +73,12 @@ pub async fn login(
     password: &str,
     request_id: Option<Uuid>,
 ) -> Result<user::User, LoginError> {
-    let found = user::find_by_username(pool, username).await?;
+    // Postgres text cannot hold a NUL, so no user has one in their name.
+    let found = if username.contains('\0') {
+        None
+    } else {
+        user::find_by_username(pool, username).await?
+    };
 
     let outcome = match found.as_ref().and_then(|c| c.password_hash.as_deref()) {
         Some(hash) => verify_password(password, hash).unwrap_or(false),
@@ -97,7 +102,9 @@ pub async fn login(
             "auth.login_failed",
             "user",
             found.as_ref().map(|u| u.id),
-            json!({ "username": username }),
+            // Only an existing account's: what was sent may be a password
+            // typed into the wrong field.
+            json!({ "username": found.as_ref().map(|u| &u.username) }),
         )
         .await;
         return Err(LoginError::InvalidCredentials);
