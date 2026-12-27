@@ -1272,7 +1272,8 @@ An open-ended label within an organization: theme, mood, era, occasion, style.
 | `name` | text | |
 | `kind` | text, nullable | Free text by design; suggested: `theme`, `mood`, `era`, `occasion`, `style`, `other`. |
 
-Audit fields, soft-deletable. Unique on `(organization_id, name, kind)`.
+Audit fields, soft-deletable. Unique on `(organization_id, name, kind)`, where
+no kind and an empty one count as the same (#129).
 
 #### ArrangementTag
 
@@ -1316,7 +1317,7 @@ Attaching and detaching are real inserts and deletes.
   | `CollectionItem` | `(collection_id, position)` and `(collection_id, label)`, as deferred exclusion constraints (see *Collection numbering*); `(collection_id, arrangement_id)` — one live entry per piece, so a collection can't list the same arrangement under two numbers |
   | `CollectionSection` | `(collection_id, starts_at)`, deferred to commit: a renumber moves every start in one transaction |
   | `PartAssignment` | `(collection_item_id, voice_id, user_id)` — a part is played by as many musicians as the section has; the same person twice on one part is the mistake |
-  | `Tag` | `(organization_id, name, kind)` |
+  | `Tag` | `(organization_id, name, coalesce(kind, ''))` — a plain index would let two tags without a kind share a name, since Postgres treats NULLs as distinct (#129) |
   | `ArrangementTag` | `(arrangement_id, tag_id)` |
   | `Work`, `GlobalAnnotation` | none — duplicates allowed (Work duplicates resolved via later merge tooling; multiple GlobalAnnotations per arrangement is the norm) |
 

@@ -159,6 +159,48 @@ impl Ctx {
         )
     }
 
+    /// A `/v1` request with a JSON body; returns the status, the body and the
+    /// ETag.
+    async fn send_json(
+        &self,
+        method: &str,
+        uri: &str,
+        if_match: Option<String>,
+        body: Value,
+    ) -> (StatusCode, Value, Option<String>) {
+        let token = self
+            .state
+            .jwt_keyring
+            .mint(self.archivist, None)
+            .expect("mint")
+            .0;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(etag) = if_match {
+            request = request.header(header::IF_MATCH, etag);
+        }
+        let request = request
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.expect("request");
+        let status = response.status();
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            etag,
+        )
+    }
+
     /// Log the archivist into the console and POST the restore form at `uri`.
     async fn console_post(&self, uri: &str) -> StatusCode {
         let peer = |mut r: Request<axum::body::Body>| {
@@ -397,4 +439,61 @@ async fn undelete_still_restores_when_the_slug_is_free() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(!ctx.is_deleted("arrangement", id).await);
+}
+
+/// #129: a tag without a kind is unique by name like any other, on create,
+/// rename and undelete. An empty kind counts as none.
+#[tokio::test]
+async fn v1_kindless_duplicate_tags_conflict() {
+    let ctx = Ctx::new().await;
+    let tags = format!("/v1/orgs/{}/tags", ctx.org);
+    let create = |body: serde_json::Value| ctx.send_json("POST", &tags, None, body);
+
+    let (status, first, _) = create(serde_json::json!({ "name": "Marsch" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    for body in [
+        serde_json::json!({ "name": "Marsch" }),
+        serde_json::json!({ "name": "Marsch", "kind": null }),
+        serde_json::json!({ "name": "Marsch", "kind": "" }),
+    ] {
+        let (status, problem, _) = create(body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}: {problem}");
+    }
+    // A kind still tells two tags of one name apart.
+    let (status, genre, etag) =
+        create(serde_json::json!({ "name": "Marsch", "kind": "genre" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{genre}");
+
+    // Clearing that kind, or renaming another tag, would make a duplicate.
+    let genre_url = format!("{tags}/{}", genre["id"].as_str().unwrap());
+    let (status, problem, _) = ctx
+        .send_json(
+            "PATCH",
+            &genre_url,
+            etag,
+            serde_json::json!({ "kind": null }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+    let (status, polka, etag) = create(serde_json::json!({ "name": "Polka" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{polka}");
+    let polka_url = format!("{tags}/{}", polka["id"].as_str().unwrap());
+    let (status, problem, _) = ctx
+        .send_json(
+            "PATCH",
+            &polka_url,
+            etag,
+            serde_json::json!({ "name": "Marsch" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+
+    // Undelete, once a live tag has taken the name.
+    let first: Uuid = first["id"].as_str().unwrap().parse().unwrap();
+    assert!(tag::soft_delete(&ctx.pool, first, None).await.unwrap());
+    let (status, again, _) = create(serde_json::json!({ "name": "Marsch" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{again}");
+    let (status, problem) = ctx.v1_post(&format!("{tags}/{first}/undelete")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+    assert!(ctx.is_deleted("tag", first).await);
 }
