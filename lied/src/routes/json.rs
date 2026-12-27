@@ -285,6 +285,38 @@ mod tests {
         assert_eq!(refusal(r#""just a string""#), (400, Some("body".into())));
     }
 
+    /// RUSTSEC-2026-0650: a body inside the size limit could nest past
+    /// serde_json's depth limit through its private `RawValue` key and
+    /// overflow the stack, which aborts the whole server. Any field typed
+    /// `serde_json::Value` (`difficultyRatings`) took such a body. On a
+    /// vulnerable version this test does not fail, it kills the test binary.
+    #[test]
+    fn hostile_nesting_cannot_overflow_the_stack() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Free {
+            ratings: serde_json::Value,
+        }
+
+        const DEFAULT_MAX_REQUEST_BYTES: usize = 256 * 1024;
+        let mut nested = "1".to_string();
+        loop {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            let next = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+            if next.len() + 32 > DEFAULT_MAX_REQUEST_BYTES {
+                break;
+            }
+            nested = next;
+        }
+        let body = format!(r#"{{"ratings":{nested}}}"#);
+        assert!(body.len() > DEFAULT_MAX_REQUEST_BYTES / 2, "{}", body.len());
+
+        // Accepted or refused is serde_json's business; returning is ours.
+        let _ = parse::<Free>(body.as_bytes());
+    }
+
     #[test]
     fn broken_json_is_a_plain_bad_request() {
         for json in ["", "{", r#"{"title":"x",}"#, r#"{"title":"x"}{}"#] {

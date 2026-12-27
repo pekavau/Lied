@@ -17,6 +17,10 @@ ignore = [
     "RUSTSEC-2024-0436", # paste: unmaintained (transitive, no upstream replacement forced yet)
     "RUSTSEC-2025-0134", # rustls-pemfile: unmaintained (transitive via testcontainers -> bollard, dev-only)
     "RUSTSEC-2024-0370", # proc-macro-error: unmaintained (transitive via maud_macros 0.26; no syn-2 release yet, no functional impact — it's a proc-macro diagnostics helper, not exercised at runtime)
+    # chrono: unmaintained, no known vulnerability and no fixed version. sqlx
+    # and dav-server depend on it too, so dropping it from lied alone would not
+    # remove it. Revisit when both have moved to a maintained time crate.
+    "RUSTSEC-2026-0543",
 ]
 
 [licenses]
