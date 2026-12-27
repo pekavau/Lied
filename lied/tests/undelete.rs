@@ -6,6 +6,8 @@
 //! error, a `500` on `/v1` and in the console; it is a `409 Conflict` now, as
 //! collection undelete already was, and the deleted row stays deleted.
 
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -15,18 +17,14 @@ use lied::config::{AppConfig, Secret};
 use lied::domain::{arrangement, membership, organization, tag, user, voice};
 use lied::state::AppState;
 use serde_json::Value;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const PASSWORD: &str = "undelete-test-password";
 
 struct Ctx {
-    _pg: ContainerAsync<Postgres>,
+    _pg: common::SharedServer,
     pool: PgPool,
     app: axum::Router,
     state: AppState,
@@ -88,23 +86,7 @@ fn test_state(pool: PgPool) -> AppState {
 
 impl Ctx {
     async fn new() -> Self {
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start postgres");
-        let port = pg.get_host_port_ipv4(5432).await.expect("pg port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-            ))
-            .await
-            .expect("connect pg");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
 
         let org = Uuid::now_v7();
         organization::create(&pool, org, "Kapelle", "kapelle", None)

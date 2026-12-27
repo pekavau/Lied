@@ -16,22 +16,16 @@ use lied::auth;
 use lied::config::{AppConfig, Secret};
 use lied::domain::{arrangement, membership, organization, user, voice};
 use lied::state::AppState;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::GenericImage;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const BUCKET: &str = "lied-test";
 const BOUNDARY: &str = "X-LIED-TEST-BOUNDARY";
 
-/// Holds both containers (kept alive for the test) plus the wired app/state.
+/// Holds both servers (kept alive for the test) plus the wired app/state.
 struct Ctx {
-    _pg: ContainerAsync<Postgres>,
-    _store: ContainerAsync<GenericImage>,
+    _pg: common::SharedServer,
+    _store: common::SharedServer,
     pool: PgPool,
     app: axum::Router,
     state: AppState,
@@ -44,37 +38,20 @@ impl Ctx {
 
     async fn build(max_upload_bytes: u64, max_files_per_voice: u32) -> Self {
         // --- Postgres ---
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start postgres");
-        let pg_port = pg.get_host_port_ipv4(5432).await.expect("pg port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{pg_port}/postgres"
-            ))
-            .await
-            .expect("connect pg");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
 
         // --- MinIO ---
         // Object storage: the pinned RustFS image (tests/common).
-        let (store, endpoint) = common::start_object_store().await;
+        let (store, endpoint, bucket) = common::test_bucket().await;
 
-        let config = test_config(endpoint, max_upload_bytes, max_files_per_voice);
+        let config = test_config(endpoint, bucket, max_upload_bytes, max_files_per_voice);
         let state = test_state(pool.clone(), config);
 
         // Create the bucket the app will write to.
         state
             .s3
             .create_bucket()
-            .bucket(BUCKET)
+            .bucket(&state.config.s3_bucket)
             .send()
             .await
             .expect("create bucket");
@@ -90,12 +67,17 @@ impl Ctx {
     }
 }
 
-fn test_config(s3_endpoint: String, max_upload_bytes: u64, max_files_per_voice: u32) -> AppConfig {
+fn test_config(
+    s3_endpoint: String,
+    s3_bucket: String,
+    max_upload_bytes: u64,
+    max_files_per_voice: u32,
+) -> AppConfig {
     AppConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         database_url: Secret::from("postgres://unused/unused".to_string()),
         s3_endpoint,
-        s3_bucket: BUCKET.to_string(),
+        s3_bucket,
         s3_access_key_id: Secret::from(common::ACCESS_KEY.to_string()),
         s3_secret_access_key: Secret::from(common::SECRET_KEY.to_string()),
         s3_region: "us-east-1".to_string(),

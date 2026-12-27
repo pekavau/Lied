@@ -11,23 +11,17 @@ use base64::Engine;
 use lied::config::{AppConfig, Secret};
 use lied::state::AppState;
 use lied::{auth, domain};
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::GenericImage;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const BUCKET: &str = "lied-test";
-
 struct Ctx {
-    _pg: ContainerAsync<Postgres>,
-    _store: ContainerAsync<GenericImage>,
+    _pg: common::SharedServer,
+    _store: common::SharedServer,
     pool: PgPool,
     app: axum::Router,
     s3: aws_sdk_s3::Client,
+    bucket: String,
 }
 
 impl Ctx {
@@ -40,36 +34,21 @@ impl Ctx {
     }
 
     async fn with_limits(max_files_per_voice: u32, max_upload_bytes: u64) -> Self {
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start pg");
-        let pg_port = pg.get_host_port_ipv4(5432).await.expect("pg port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{pg_port}/postgres"
-            ))
-            .await
-            .expect("connect pg");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
 
         // Object storage: the pinned RustFS image (tests/common).
-        let (store, endpoint) = common::start_object_store().await;
+        let (store, endpoint, bucket) = common::test_bucket().await;
         let state = test_state(
             pool.clone(),
             endpoint,
+            bucket.clone(),
             max_files_per_voice,
             max_upload_bytes,
         );
         state
             .s3
             .create_bucket()
-            .bucket(BUCKET)
+            .bucket(&bucket)
             .send()
             .await
             .expect("create bucket");
@@ -81,6 +60,7 @@ impl Ctx {
             pool,
             app,
             s3: state.s3.clone(),
+            bucket,
         }
     }
 }
@@ -88,6 +68,7 @@ impl Ctx {
 fn test_state(
     pool: PgPool,
     s3_endpoint: String,
+    s3_bucket: String,
     max_files_per_voice: u32,
     max_upload_bytes: u64,
 ) -> AppState {
@@ -95,7 +76,7 @@ fn test_state(
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         database_url: Secret::from("postgres://unused/unused".to_string()),
         s3_endpoint,
-        s3_bucket: BUCKET.to_string(),
+        s3_bucket,
         s3_access_key_id: Secret::from(common::ACCESS_KEY.to_string()),
         s3_secret_access_key: Secret::from(common::SECRET_KEY.to_string()),
         s3_region: "us-east-1".to_string(),
@@ -1366,7 +1347,7 @@ fn request_with(
 async fn open_multipart_uploads(ctx: &Ctx) -> usize {
     ctx.s3
         .list_multipart_uploads()
-        .bucket(BUCKET)
+        .bucket(&ctx.bucket)
         .send()
         .await
         .expect("list multipart uploads")
@@ -1410,7 +1391,7 @@ async fn large_files_stream_through_webdav_in_parts() {
     let head = ctx
         .s3
         .head_object()
-        .bucket(BUCKET)
+        .bucket(&ctx.bucket)
         .key(&key)
         .send()
         .await
@@ -1466,7 +1447,7 @@ async fn a_too_large_put_is_refused_and_leaves_nothing() {
     assert!(
         ctx.s3
             .head_object()
-            .bucket(BUCKET)
+            .bucket(&ctx.bucket)
             .key(&key)
             .send()
             .await
@@ -1512,12 +1493,17 @@ async fn a_failed_store_leaves_no_row_and_a_failed_replace_keeps_the_old_file() 
     let key = domain::file::derived_key("acme", "bolero", Some("flute-1"), "a", "pdf");
     ctx.s3
         .delete_object()
-        .bucket(BUCKET)
+        .bucket(&ctx.bucket)
         .key(&key)
         .send()
         .await
         .unwrap();
-    ctx.s3.delete_bucket().bucket(BUCKET).send().await.unwrap();
+    ctx.s3
+        .delete_bucket()
+        .bucket(&ctx.bucket)
+        .send()
+        .await
+        .unwrap();
 
     let (status, _) = send(
         &ctx.app,

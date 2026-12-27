@@ -3,42 +3,24 @@
 //! hard delete + audit, org/arrangement scoping, and hide-with-references
 //! under a soft-deleted arrangement. Real Postgres via testcontainers.
 
+mod common;
+
 use std::sync::Arc;
 
 use lied::config::{AppConfig, Secret};
 use lied::domain::membership;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 struct TestDb {
-    _pg: ContainerAsync<Postgres>,
+    _pg: common::SharedServer,
     pool: PgPool,
 }
 
 impl TestDb {
     async fn create_and_migrate() -> Self {
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start pg");
-        let port = pg.get_host_port_ipv4(5432).await.expect("port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-            ))
-            .await
-            .expect("connect");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
         Self { _pg: pg, pool }
     }
 }
