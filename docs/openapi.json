@@ -14043,11 +14043,11 @@
         "type": "string",
         "description": "`GlobalAnnotation.type`: the annotation vocabulary (migration 0025's\nCHECK). Order is display order.",
         "enum": [
-          "Tempo",
-          "Dynamics",
-          "Articulation",
-          "Structure",
-          "General"
+          "tempo",
+          "dynamics",
+          "articulation",
+          "structure",
+          "general"
         ]
       },
       "AppPassword": {
@@ -14211,8 +14211,8 @@
         "type": "string",
         "description": "`Arrangement.status`: which edition is in use.",
         "enum": [
-          "Active",
-          "Archived"
+          "active",
+          "archived"
         ]
       },
       "AttachTagRequest": {
@@ -14479,8 +14479,8 @@
         "type": "string",
         "description": "`Collection.type`.",
         "enum": [
-          "Program",
-          "Standing"
+          "program",
+          "standing"
         ]
       },
       "Conflict": {
@@ -14515,9 +14515,9 @@
         "type": "string",
         "description": "`File.conversion_quality`: how a derived file came about; none for an\nuploaded source.",
         "enum": [
-          "Clean",
-          "Omr",
-          "Manual"
+          "clean",
+          "omr",
+          "manual"
         ]
       },
       "CoverageReport": {
@@ -15064,10 +15064,10 @@
         "type": "string",
         "description": "`File.format`: the coarse routing key, derived from the MIME type.",
         "enum": [
-          "LilyPond",
-          "MusicXml",
-          "Pdf",
-          "Image"
+          "lilypond",
+          "musicxml",
+          "pdf",
+          "image"
         ]
       },
       "GlobalAnnotation": {
@@ -15889,10 +15889,10 @@
         "type": "string",
         "description": "`Membership.role` (CLAUDE.md: text + CHECK, not a native PG enum — see\nImplementation conventions). Ordered loosely by seniority for\nreadability only; the database is the source of truth for valid values\nvia CHECK.",
         "enum": [
-          "Owner",
-          "Archivist",
-          "Conductor",
-          "Musician"
+          "owner",
+          "archivist",
+          "conductor",
+          "musician"
         ]
       },
       "SectionLabelChoice": {

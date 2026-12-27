@@ -1199,6 +1199,38 @@ fn fixed_vocabularies_are_enums() {
     assert_eq!(checked.len(), FIELDS.len(), "only found {checked:?}");
 }
 
+/// The values the contract lists are the ones the server sends and accepts
+/// (`active`, not the Rust name `Active`). Checking only that a field is an
+/// enum missed exactly that (#127).
+#[test]
+fn enum_values_in_the_contract_are_the_wire_values() {
+    use lied::domain::{arrangement, collection, file, global_annotation, membership};
+
+    fn wire<T: serde::Serialize>(all: &[T]) -> Value {
+        serde_json::to_value(all).expect("enum values serialize")
+    }
+    let json = build_openapi_json();
+    for (schema, expected) in [
+        ("Role", wire(membership::Role::ALL)),
+        (
+            "ArrangementStatus",
+            wire(arrangement::ArrangementStatus::ALL),
+        ),
+        ("FileFormat", wire(file::FileFormat::ALL)),
+        ("ConversionQuality", wire(file::ConversionQuality::ALL)),
+        ("CollectionType", wire(collection::CollectionType::ALL)),
+        (
+            "AnnotationType",
+            wire(global_annotation::AnnotationType::ALL),
+        ),
+    ] {
+        assert_eq!(
+            json["components"]["schemas"][schema]["enum"], expected,
+            "{schema}"
+        );
+    }
+}
+
 /// Issue #127: the same metadata everywhere. `/v1` serves live rows only, so
 /// `deletedAt` could only ever be `null`; an entity that says when it was last
 /// written also says who created it; and a collection item's id is
