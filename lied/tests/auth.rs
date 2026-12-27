@@ -1621,3 +1621,35 @@ async fn non_cookie_v1_requests_get_no_csrf_cookie() {
         assert_eq!(set_cookie_value(&response, "lied_csrf"), None);
     }
 }
+
+/// Issue #149: GNU Terry Pratchett. Every tree passes the name on, whatever
+/// the answer.
+#[tokio::test]
+async fn every_response_carries_the_clacks_overhead() {
+    let db = TestDb::create_and_migrate().await;
+    let app = build_test_app(db.pool.clone()).await;
+    for (method, uri, status) in [
+        ("GET", "/healthz", 200),
+        ("GET", "/admin/login", 200),
+        ("GET", "/admin/app-passwords", 303),
+        ("GET", "/v1/me", 401),
+        ("PROPFIND", "/my-parts/", 401),
+        ("DELETE", "/healthz", 405),
+        ("GET", "/no-such-page", 404),
+    ] {
+        let request = with_peer_ip(
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        );
+        let response = app.clone().oneshot(request).await.expect("request runs");
+        assert_eq!(response.status().as_u16(), status, "{method} {uri}");
+        assert_eq!(
+            response.headers()["x-clacks-overhead"],
+            "GNU Terry Pratchett",
+            "{method} {uri}"
+        );
+    }
+}

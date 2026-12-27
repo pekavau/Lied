@@ -34,7 +34,7 @@ pub mod webdav;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderName, Request};
+use axum::http::{HeaderName, HeaderValue, Request};
 use axum::Router;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
@@ -45,6 +45,17 @@ use uuid::Uuid;
 use crate::state::AppState;
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// "A man is not dead while his name is still spoken" (Terry Pratchett, *Going
+/// Postal*): every response passes the name on. See
+/// <http://www.gnuterrypratchett.com/> (#149).
+async fn clacks_overhead(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        HeaderName::from_static("x-clacks-overhead"),
+        HeaderValue::from_static("GNU Terry Pratchett"),
+    );
+    response
+}
 
 /// Query parameters whose values must never reach a log sink, keyed by the
 /// exact parameter name. Currently just the CSRF token that `multipart/*`
@@ -203,6 +214,8 @@ pub fn build_router(state: AppState) -> Router {
         // the propagate/trace layers that read it.
         .layer(axum::middleware::from_fn(scope_request_id))
         .layer(SetRequestIdLayer::new(header_name, MakeRequestUuid))
+        // Outermost, so that whatever answers, the name goes with it.
+        .layer(axum::middleware::map_response(clacks_overhead))
 }
 
 #[cfg(test)]
