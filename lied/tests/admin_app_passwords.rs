@@ -555,3 +555,51 @@ async fn the_page_offers_the_address_username_and_password_to_copy() {
     assert!(created.contains(&field));
     assert!(created.contains(r#"data-copy="webdav-password" hidden"#));
 }
+
+/// Issue #150: a revoked app password frees its name and can be deleted; an
+/// active one and someone else's cannot.
+#[tokio::test]
+async fn a_revoked_app_password_frees_its_name_and_can_be_deleted() {
+    let ctx = Ctx::new().await;
+    let mus = seed_user(&ctx.state, "mus").await;
+    let other = seed_user(&ctx.state, "other").await;
+    let issue = |user, name| lied::domain::app_password::issue(&ctx.pool, user, name);
+    let (old, _) = issue(mus, "phone").await.expect("first");
+    assert!(issue(mus, "phone").await.is_err(), "two active ones");
+    let (theirs, _) = issue(other, "phone").await.expect("another user's");
+    assert!(
+        lied::domain::app_password::revoke(&ctx.pool, theirs.id, other)
+            .await
+            .unwrap()
+    );
+
+    let browser = Browser::login(&ctx.app, "mus").await;
+    let (_, page) = load_page(&ctx.app, &browser, "/admin/app-passwords").await;
+    let csrf = form_csrf(&page);
+    assert!(!page.contains("/delete"), "only revoked ones");
+    let submit = |id: Uuid, action: &'static str| {
+        let (app, browser, csrf) = (&ctx.app, &browser, &csrf);
+        async move {
+            let uri = format!("/admin/app-passwords/{id}/{action}");
+            post_form(app, browser, &uri, &[], csrf)
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(submit(old.id, "delete").await, 404, "still active");
+    assert_eq!(submit(theirs.id, "delete").await, 404, "someone else's");
+    assert_eq!(submit(old.id, "revoke").await, 303);
+
+    let (_, plaintext) = issue(mus, "phone").await.expect("the name is free again");
+    let (_, page) = load_page(&ctx.app, &browser, "/admin/app-passwords").await;
+    assert!(page.contains(&format!("/admin/app-passwords/{}/delete", old.id)));
+    assert_eq!(submit(old.id, "delete").await, 303);
+    assert_eq!(submit(old.id, "delete").await, 404, "gone");
+    assert_eq!(audit_count(&ctx.pool, "auth.app_password_deleted").await, 1);
+    let left = lied::domain::app_password::list_for_user(&ctx.pool, mus)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(webdav_login(&ctx.pool, "mus", &plaintext).await);
+}

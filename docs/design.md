@@ -1062,12 +1062,18 @@ A revocable, per-device credential for WebDAV.
 | Field | Type | Notes |
 |---|---|---|
 | `user_id` | FK | |
-| `name` | text | The device label ("iPad in rehearsal room"); unique per user, revoked ones included. |
+| `name` | text | The device label ("iPad in rehearsal room"); unique among the user's active ones, so a new phone can be "phone" again once the old one is revoked (#150). |
 | `hash` | text | argon2id of the token; the plaintext is never stored. |
 | `prefix` | text | The token's first 8 characters, in clear, to identify it in logs and lists. |
 | `created_at` | timestamptz | |
 | `last_used_at` | timestamptz, nullable | Stamped on each successful login. |
 | `revoked_at` | timestamptz, nullable | Set: revoked, never authenticates again. |
+
+**Revoking and deleting are two steps** (#150). An active app password can only
+be revoked, so tidying the list cuts off no device; a revoked one can be
+deleted, on the console or with a second `DELETE` on `/v1`. The audit log keeps
+its name and prefix. A device still using a deleted one is refused as
+`wrong_app_password` instead of `revoked`.
 
 No expiry in phase 1; a nullable `expires_at` can be added later without a
 backfill.
@@ -1471,7 +1477,7 @@ Anything that stands in for "external system that could be swapped" (session sto
   - Login / password endpoints: **10 req/min per IP** (`LIED_RATELIMIT_LOGIN_PER_MIN`) — stricter; this is the brute-force surface.
   - WebDAV is exempt from the per-request limiter (chatty PROPFIND/LOCK traffic) but subject to a generous per-identity ceiling.
 - **Audit logging** is shallow but present from day 1. The rule is **every write to any persistent entity is logged** — not an enumerated list. Concretely this covers:
-  - **Auth events:** login (success/fail), logout, password change, OIDC link, app-password create/use/revoke.
+  - **Auth events:** login (success/fail), logout, password change, OIDC link, app-password create/use/revoke/delete.
     - **A failed WebDAV login** (#142) is `auth.login_failed` with username, client address, TCP peer and a reason: `malformed_header`, `unknown_user`, `not_an_app_password` (e.g. the account password), `wrong_app_password` or `revoked`. It is also logged as a warning. The client address may come from a forged `X-Forwarded-For`, so the peer, which is the proxy if there is one, stands next to it. A revoked password is told by its prefix alone, without hashing. The client gets the same `401` for all of them. A request without credentials is how clients open, not a failure; a database failure is a `500`.
     - **Bounded:** the same failure is recorded once a minute, and one address gets at most `LIED_RATELIMIT_LOGIN_PER_MIN` different ones recorded in that time (the log says once that more were left out), because a sync client repeats a wrong password on every request. This limits the records, not the requests.
     - **No password is recorded**, not even one typed into the username field: the username is recorded only if there is such an account.

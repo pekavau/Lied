@@ -305,7 +305,7 @@ async fn mint_token(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateAppPasswordRequest {
     /// Human-readable label (e.g. "iPad in rehearsal room"). Must be unique
-    /// per user.
+    /// among the user's active app passwords.
     name: String,
 }
 
@@ -353,12 +353,12 @@ async fn create_app_password(
     let (summary, token) = app_password::issue(&state.db, auth.user.id, &body.name)
         .await
         .map_err(|err| match err {
-            // A clash on the `(user_id, name)` unique index is a conflict with
+            // A clash on the `(user_id, name)` unique index (active ones only) is a conflict with
             // current state, not an `If-Match` precondition failure, so it is a
             // `409` (docs/design.md, HTTP & REST API conventions). The endpoint has no
             // precondition semantics; `412` was wrong.
             app_password::AppPasswordError::DuplicateName => AppError::Conflict(format!(
-                "an app password named '{}' already exists",
+                "an active app password named '{}' already exists",
                 body.name
             )),
             app_password::AppPasswordError::Generate => {
@@ -408,7 +408,13 @@ async fn list_app_passwords(
     Ok(Json(items))
 }
 
-/// Revoke one of the authenticated user's own app passwords.
+/// Revoke one of the authenticated user's own app passwords, or delete a
+/// revoked one.
+///
+/// An active app password is revoked: it stops working at once, its name is
+/// free again, and it stays in the list with its `revokedAt`. One that is
+/// already revoked is deleted from the list. Repeating the request by accident
+/// therefore never ends more than the access that was to be ended.
 ///
 /// Revoking does not end any web session or invalidate any bearer token —
 /// the three auth paths are independent.
@@ -416,13 +422,13 @@ async fn list_app_passwords(
     delete,
     path = "/app-passwords/{appPasswordId}",
     tag = "app-passwords",
-    summary = "Revoke an app password",
+    summary = "Revoke an app password, or delete a revoked one",
     params(
         ("appPasswordId" = Uuid, Path, description = "App password ID"),
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
-        (status = 204, description = "App password revoked"),
+        (status = 204, description = "App password revoked, or deleted if it already was"),
         CommonErrors,
         Validation400,
         NotFound404,
@@ -434,10 +440,17 @@ async fn revoke_app_password(
     RequestId(request_id): RequestId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    let revoked = app_password::revoke(&state.db, id, auth.user.id).await?;
-    if !revoked {
-        return Err(AppError::NotFound);
-    }
+    let (action, payload) = if app_password::revoke(&state.db, id, auth.user.id).await? {
+        ("auth.app_password_revoked", serde_json::json!({}))
+    } else {
+        let deleted = app_password::delete_revoked(&state.db, id, auth.user.id)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        (
+            "auth.app_password_deleted",
+            serde_json::json!({ "name": deleted.name, "prefix": deleted.prefix }),
+        )
+    };
 
     audit(
         &state.db,
@@ -446,10 +459,10 @@ async fn revoke_app_password(
             org_id: auth.org,
             request_id: Some(request_id),
         },
-        "auth.app_password_revoked",
+        action,
         "app_password",
         Some(id),
-        serde_json::json!({}),
+        payload,
     )
     .await;
 

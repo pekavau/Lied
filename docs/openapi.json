@@ -207,8 +207,8 @@
         "tags": [
           "app-passwords"
         ],
-        "summary": "Revoke an app password",
-        "description": "Revoking does not end any web session or invalidate any bearer token —\nthe three auth paths are independent.",
+        "summary": "Revoke an app password, or delete a revoked one",
+        "description": "An active app password is revoked: it stops working at once, its name is\nfree again, and it stays in the list with its `revokedAt`. One that is\nalready revoked is deleted from the list. Repeating the request by accident\ntherefore never ends more than the access that was to be ended.\n\nRevoking does not end any web session or invalidate any bearer token —\nthe three auth paths are independent.",
         "operationId": "revoke_app_password",
         "parameters": [
           {
@@ -224,7 +224,7 @@
         ],
         "responses": {
           "204": {
-            "description": "App password revoked"
+            "description": "App password revoked, or deleted if it already was"
           },
           "400": {
             "description": "Validation failed",
@@ -15503,7 +15503,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Human-readable label (e.g. \"iPad in rehearsal room\"). Must be unique\nper user."
+            "description": "Human-readable label (e.g. \"iPad in rehearsal room\"). Must be unique\namong the user's active app passwords."
           }
         },
         "additionalProperties": false

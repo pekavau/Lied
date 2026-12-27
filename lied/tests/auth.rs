@@ -1653,3 +1653,60 @@ async fn every_response_carries_the_clacks_overhead() {
         );
     }
 }
+
+/// Issue #150: on `/v1`, `DELETE` revokes an active app password and removes a
+/// revoked one.
+#[tokio::test]
+async fn deleting_an_app_password_twice_revokes_then_removes_it() {
+    let db = TestDb::create_and_migrate().await;
+    let anna = bootstrap_admin(&db.pool, "anna", "correct horse battery staple").await;
+    let bert = bootstrap_admin(&db.pool, "bert", "correct horse battery staple").await;
+    let state = test_state(db.pool.clone(), test_config());
+    let token_of = |id| state.jwt_keyring.mint(id, None).expect("token").0;
+    let (annas, berts) = (token_of(anna.id), token_of(bert.id));
+    let app = lied::routes::build_router(state);
+    let (phone, _) = lied::domain::app_password::issue(&db.pool, anna.id, "phone")
+        .await
+        .expect("issue");
+    let uri = format!("/v1/app-passwords/{}", phone.id);
+    let delete = |token: &str| {
+        let request = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(&uri)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move {
+            app.oneshot(with_peer_ip(request))
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    let revoked = || async {
+        let list = lied::domain::app_password::list_for_user(&db.pool, anna.id).await;
+        let list = list.unwrap();
+        list.first().map(|p| p.revoked_at.is_some())
+    };
+    assert_eq!(delete(&berts).await, 404);
+    assert_eq!(delete(&annas).await, 204);
+    assert_eq!(revoked().await, Some(true));
+    assert_eq!(delete(&berts).await, 404);
+    assert_eq!(revoked().await, Some(true));
+    assert_eq!(delete(&annas).await, 204);
+    assert_eq!(revoked().await, None);
+    assert_eq!(delete(&annas).await, 404);
+
+    let payload: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM audit_log WHERE action = 'auth.app_password_deleted'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("one audit row");
+    assert_eq!(
+        payload,
+        serde_json::json!({ "name": "phone", "prefix": phone.prefix })
+    );
+}
