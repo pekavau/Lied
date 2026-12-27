@@ -449,17 +449,17 @@ pub(crate) fn live_assignment_on_arrangement_sql(user_param: &str, arrangement_i
 /// in running order". Unset times sort last in either direction, so
 /// `acknowledgedAt:desc` starts with the latest acknowledgement.
 pub const PARTS_SORT_ALLOWLIST: &[(&str, &str)] = &[
-    ("organization", "o.name"),
-    ("collection", "c.name"),
-    ("position", "ci.position"),
-    ("notifiedAt", "pa.notified_at"),
-    ("acknowledgedAt", "pa.acknowledged_at"),
+    ("organization", "organization_name"),
+    ("collection", "collection_name"),
+    ("position", "item_position"),
+    ("notifiedAt", "notified_at"),
+    ("acknowledgedAt", "acknowledged_at"),
 ];
 
 /// The default sort for `GET /v1/me/parts`: organization name ascending
 /// (then collection name and position, as for every sort).
 pub const PARTS_DEFAULT_SORT: (&str, crate::listing::SortDirection) =
-    ("o.name", crate::listing::SortDirection::Asc);
+    ("organization_name", crate::listing::SortDirection::Asc);
 
 /// Filter allowlist for `GET /v1/me/parts`.
 pub const PARTS_FILTER_ALLOWLIST: &[&str] = &["organizationId", "collectionId", "acknowledged"];
@@ -492,18 +492,83 @@ pub struct Part {
     pub voice_id: Uuid,
     pub voice_name: String,
     pub voice_instrument_ids: Vec<Uuid>,
+    pub files: Vec<PartFile>,
     pub notified_at: Option<chrono::DateTime<chrono::Utc>>,
     pub acknowledged_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// One stored file of a part.
+///
+/// Every upload, replacement and restore makes a new `File` row, so the id
+/// stands for the content: a known id never needs to be fetched again.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = MyPartFile)]
+pub struct PartFile {
+    /// Stands for the content: a replaced file has another id.
+    pub id: Uuid,
+    /// File name without extension.
+    pub name: String,
+    pub format: crate::domain::file::FileFormat,
+    pub mime_type: String,
+    /// In bytes. `null` while the content is not known to be stored
+    /// completely, or is empty: do not fetch the file yet, and keep what it
+    /// replaces.
+    pub size: Option<i64>,
+}
+
+/// A page of the caller's parts.
+#[derive(Debug, Clone)]
+pub struct PartsPage {
+    pub parts: Vec<Part>,
+    pub total: i64,
+    /// Changes when anything in the whole filtered list does.
+    pub revision: String,
+}
+
+/// The caller's live parts, bound as `$1` (user) and `$2..$4` (filters). The
+/// page and its revision are both made from this one text, so the revision
+/// covers every column a page shows.
+const LIVE_PARTS: &str = r#"
+    SELECT
+        pa.id AS assignment_id, pa.notified_at, pa.acknowledged_at,
+        o.id AS organization_id, o.name AS organization_name, o.slug AS organization_slug,
+        c.id AS collection_id, c.name AS collection_name, c.type AS collection_type,
+        ci.id AS item_id, ci.position AS item_position, ci.label AS item_label,
+        a.id AS arrangement_id, a.title AS arrangement_title,
+        v.id AS voice_id, v.name AS voice_name,
+        ARRAY(SELECT vi.instrument_id FROM voice_instrument vi
+              WHERE vi.voice_id = v.id ORDER BY vi.position) AS voice_instrument_ids,
+        (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                    'id', f.id, 'name', f.name, 'format', f.format,
+                    'mimeType', f.mime_type, 'size', f.size)
+                    ORDER BY f.name, f.format, f.id), '[]'::jsonb)
+         FROM file f WHERE f.voice_id = v.id AND f.deleted_at IS NULL) AS files
+    FROM part_assignment pa
+    JOIN collection_item ci ON ci.id = pa.collection_item_id
+    JOIN collection c ON c.id = ci.collection_id
+    JOIN voice v ON v.id = pa.voice_id
+    JOIN arrangement a ON a.id = v.arrangement_id
+    JOIN organization o ON o.id = a.organization_id
+    WHERE pa.user_id = $1
+      AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
+      AND v.deleted_at IS NULL AND a.deleted_at IS NULL
+      AND ($2::uuid IS NULL OR o.id = $2)
+      AND ($3::uuid IS NULL OR c.id = $3)
+      AND ($4::bool IS NULL OR (pa.acknowledged_at IS NOT NULL) = $4)
+"#;
+
 /// A page of `user_id`'s live part assignments across every organization,
-/// members' and guests' alike, and the total.
+/// members' and guests' alike, with their files, and the total.
 ///
 /// "Live" is exactly [`assigned_voice`]'s condition (collection item,
 /// collection, voice and arrangement not deleted), and the organization is
 /// the arrangement's, as there: every listed part opens through
 /// `require_voice_reader_v1`. `sort_column` must come from
 /// [`PARTS_SORT_ALLOWLIST`].
+///
+/// The page and the revision are read in one snapshot: were a part removed
+/// between them, a client could take a shifted page for a complete one.
 pub async fn list_parts(
     pool: &PgPool,
     user_id: Uuid,
@@ -512,50 +577,50 @@ pub async fn list_parts(
     sort_direction: crate::listing::SortDirection,
     limit: i64,
     offset: i64,
-) -> Result<(Vec<Part>, i64), sqlx::Error> {
+) -> Result<PartsPage, sqlx::Error> {
     use sqlx::Row as _;
     let direction = sort_direction.as_sql();
+    let mut tx = pool.begin().await?;
+    sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
     // Dynamic ORDER BY over allowlisted, fixed fragments only (see
     // `arrangement::list_for_org` for why this is injection-safe).
     let query = format!(
-        r#"
-        SELECT
-            pa.id AS assignment_id, pa.notified_at, pa.acknowledged_at,
-            o.id AS organization_id, o.name AS organization_name, o.slug AS organization_slug,
-            c.id AS collection_id, c.name AS collection_name, c.type AS collection_type,
-            ci.id AS item_id, ci.position AS item_position, ci.label AS item_label,
-            a.id AS arrangement_id, a.title AS arrangement_title,
-            v.id AS voice_id, v.name AS voice_name,
-            ARRAY(SELECT vi.instrument_id FROM voice_instrument vi
-                  WHERE vi.voice_id = v.id ORDER BY vi.position) AS voice_instrument_ids
-        FROM part_assignment pa
-        JOIN collection_item ci ON ci.id = pa.collection_item_id
-        JOIN collection c ON c.id = ci.collection_id
-        JOIN voice v ON v.id = pa.voice_id
-        JOIN arrangement a ON a.id = v.arrangement_id
-        JOIN organization o ON o.id = a.organization_id
-        WHERE pa.user_id = $3
-          AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
-          AND v.deleted_at IS NULL AND a.deleted_at IS NULL
-          AND ($4::uuid IS NULL OR o.id = $4)
-          AND ($5::uuid IS NULL OR c.id = $5)
-          AND ($6::bool IS NULL OR (pa.acknowledged_at IS NOT NULL) = $6)
-        ORDER BY {sort_column} {direction} NULLS LAST, o.name, c.name, ci.position, pa.id
-        LIMIT $1 OFFSET $2
-        "#
+        "SELECT * FROM ({LIVE_PARTS}) p
+         ORDER BY {sort_column} {direction} NULLS LAST,
+                  organization_name, collection_name, item_position, assignment_id
+         LIMIT $5 OFFSET $6"
     );
     let rows = sqlx::query(&query)
-        .bind(limit)
-        .bind(offset)
         .bind(user_id)
         .bind(filters.organization_id)
         .bind(filters.collection_id)
         .bind(filters.acknowledged)
-        .fetch_all(pool)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
         .await?;
+    // Fixed text; not a macro only because it shares LIVE_PARTS.
+    let whole = format!(
+        "SELECT count(*) AS total,
+                md5(coalesce(string_agg(p::text, E'\\n' ORDER BY p.assignment_id), '')) AS revision
+         FROM ({LIVE_PARTS}) p"
+    );
+    let whole = sqlx::query(&whole)
+        .bind(user_id)
+        .bind(filters.organization_id)
+        .bind(filters.collection_id)
+        .bind(filters.acknowledged)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
     let parts = rows
         .into_iter()
         .map(|row| {
+            let files: sqlx::types::Json<Vec<PartFile>> = row.try_get("files")?;
             Ok(Part {
                 assignment_id: row.try_get("assignment_id")?,
                 organization_id: row.try_get("organization_id")?,
@@ -572,34 +637,18 @@ pub async fn list_parts(
                 voice_id: row.try_get("voice_id")?,
                 voice_name: row.try_get("voice_name")?,
                 voice_instrument_ids: row.try_get("voice_instrument_ids")?,
+                files: files.0,
                 notified_at: row.try_get("notified_at")?,
                 acknowledged_at: row.try_get("acknowledged_at")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
-    let total = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "count!"
-           FROM part_assignment pa
-           JOIN collection_item ci ON ci.id = pa.collection_item_id
-           JOIN collection c ON c.id = ci.collection_id
-           JOIN voice v ON v.id = pa.voice_id
-           JOIN arrangement a ON a.id = v.arrangement_id
-           WHERE pa.user_id = $1
-             AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
-             AND v.deleted_at IS NULL AND a.deleted_at IS NULL
-             AND ($2::uuid IS NULL OR a.organization_id = $2)
-             AND ($3::uuid IS NULL OR c.id = $3)
-             AND ($4::bool IS NULL OR (pa.acknowledged_at IS NOT NULL) = $4)"#,
-        user_id,
-        filters.organization_id,
-        filters.collection_id,
-        filters.acknowledged,
-    )
-    .fetch_one(pool)
-    .await?;
-
-    Ok((parts, total))
+    Ok(PartsPage {
+        parts,
+        total: whole.try_get("total")?,
+        revision: whole.try_get("revision")?,
+    })
 }
 
 #[cfg(test)]

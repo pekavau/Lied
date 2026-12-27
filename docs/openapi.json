@@ -545,7 +545,7 @@
           "me"
         ],
         "summary": "My parts",
-        "description": "Every live part assignment of the caller, in every organization: their\nown ensembles and those they play in as a guest. Each row names the\norganization, collection, piece and voice, so a client can open the part\n(`GET …/arrangements/{arrangementId}/voices/{voiceId}` and its files)\nwithout walking every organization. A part disappears when its\nassignment is removed or its piece, collection, voice or arrangement is\ndeleted.",
+        "description": "Every live part assignment of the caller, in every organization: their\nown ensembles and those they play in as a guest. Each row names the\norganization, collection, piece and voice, so a client can open the part\n(`GET …/arrangements/{arrangementId}/voices/{voiceId}` and its files)\nwithout walking every organization. A part disappears when its\nassignment is removed or its piece, collection, voice or arrangement is\ndeleted.\n\n**Keeping a copy in sync.** Each part carries its voice's files, so one\npass over this list says what to fetch\n(`GET …/voices/{voiceId}/files/{fileId}`):\n\n- A file's `id` stands for its content. Fetch the ids you do not have.\n- Skip a file whose `size` is `null`: it is still being stored. Keep what\n  you have for that part and look again later.\n- Read all pages, and use them only if every page has the same `revision`;\n  otherwise the list changed in between, so start over. Remove local parts\n  only after such a complete pass.\n- If `revision` is the one of your last complete pass, nothing changed.",
         "operationId": "list_my_parts",
         "parameters": [
           {
@@ -615,81 +615,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "description": "The `{ items, total, limit, offset }` response envelope.",
-                  "required": [
-                    "items",
-                    "total",
-                    "limit",
-                    "offset"
-                  ],
-                  "properties": {
-                    "items": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "description": "One part the caller plays: a live part assignment.",
-                        "required": [
-                          "id",
-                          "organization",
-                          "collection",
-                          "item",
-                          "arrangement",
-                          "voice"
-                        ],
-                        "properties": {
-                          "acknowledgedAt": {
-                            "type": [
-                              "string",
-                              "null"
-                            ],
-                            "format": "date-time"
-                          },
-                          "arrangement": {
-                            "$ref": "#/components/schemas/MyPartArrangement"
-                          },
-                          "collection": {
-                            "$ref": "#/components/schemas/MyPartCollection"
-                          },
-                          "id": {
-                            "type": "string",
-                            "format": "uuid",
-                            "description": "The part assignment's id."
-                          },
-                          "item": {
-                            "$ref": "#/components/schemas/MyPartItem"
-                          },
-                          "notifiedAt": {
-                            "type": [
-                              "string",
-                              "null"
-                            ],
-                            "format": "date-time"
-                          },
-                          "organization": {
-                            "$ref": "#/components/schemas/MeOrganization"
-                          },
-                          "voice": {
-                            "$ref": "#/components/schemas/MyPartVoice"
-                          }
-                        }
-                      }
-                    },
-                    "limit": {
-                      "type": "integer",
-                      "format": "int32",
-                      "minimum": 0
-                    },
-                    "offset": {
-                      "type": "integer",
-                      "format": "int32",
-                      "minimum": 0
-                    },
-                    "total": {
-                      "type": "integer",
-                      "format": "int64"
-                    }
-                  }
+                  "$ref": "#/components/schemas/MyParts"
                 }
               }
             }
@@ -16484,6 +16410,62 @@
         },
         "additionalProperties": false
       },
+      "MyPart": {
+        "type": "object",
+        "description": "One part the caller plays: a live part assignment.",
+        "required": [
+          "id",
+          "organization",
+          "collection",
+          "item",
+          "arrangement",
+          "voice",
+          "files"
+        ],
+        "properties": {
+          "acknowledgedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "arrangement": {
+            "$ref": "#/components/schemas/MyPartArrangement"
+          },
+          "collection": {
+            "$ref": "#/components/schemas/MyPartCollection"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyPartFile"
+            },
+            "description": "The voice's files; empty if it has none."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The part assignment's id."
+          },
+          "item": {
+            "$ref": "#/components/schemas/MyPartItem"
+          },
+          "notifiedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "organization": {
+            "$ref": "#/components/schemas/MeOrganization"
+          },
+          "voice": {
+            "$ref": "#/components/schemas/MyPartVoice"
+          }
+        }
+      },
       "MyPartArrangement": {
         "type": "object",
         "description": "The arrangement the part belongs to; its summary is\n`GET /v1/orgs/{orgId}/arrangements/{arrangementId}`.",
@@ -16519,6 +16501,41 @@
           },
           "type": {
             "$ref": "#/components/schemas/CollectionType"
+          }
+        }
+      },
+      "MyPartFile": {
+        "type": "object",
+        "description": "One stored file of a part.\n\nEvery upload, replacement and restore makes a new `File` row, so the id\nstands for the content: a known id never needs to be fetched again.",
+        "required": [
+          "id",
+          "name",
+          "format",
+          "mimeType"
+        ],
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/FileFormat"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stands for the content: a replaced file has another id."
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "File name without extension."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "In bytes. `null` while the content is not known to be stored\ncompletely, or is empty: do not fetch the file yet, and keep what it\nreplaces."
           }
         }
       },
@@ -16569,6 +16586,43 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "MyParts": {
+        "type": "object",
+        "description": "A page of the caller's parts.",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "revision"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyPart"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "string",
+            "description": "Stands for the whole filtered list, not just this page: the same on\nevery page as long as nothing in the list changes, files included."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

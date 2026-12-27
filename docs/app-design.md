@@ -126,18 +126,24 @@ folder made for other people's apps:
 Starting on WebDAV would mean replacing the sync later, on devices already in
 use. `/my-parts/` stays for everyone who prefers another app.
 
-**To build on the server for it** (**proposed**, both small):
+**The sync list is one request** (built, #146): `GET /v1/me/parts` gives every
+part with collection, number, title and files. The app
 
-1. **The sync list in one request.** `GET /v1/me/parts` already lists the
-   caller's parts with collection, number and title, but not their files, so
-   today it takes one more request per part. It should include each part's files
-   with id, format, size and a value that changes with the content.
-2. **A login for devices.** `/v1` takes a bearer token that needs the account
-   password and lasts 30 days. Proposed: `POST /v1/tokens` also accepts an app
-   password and returns a short-lived token, which the app renews by itself.
-   Revoking the app password then ends the access when the token runs out,
-   without a separate refresh token. Such a token must allow only what the app
-   needs: a lost phone of an archivist must not open the archive for writing.
+- fetches the file ids it does not have, since an id stands for its content;
+- skips a file without a `size`, which is still being uploaded, and keeps what it
+  has for that part;
+- checks the length of what it downloaded against `size`;
+- acts only on a complete pass, in which every page had the same `revision`, and
+  removes parts only then. An unchanged `revision` means nothing to do.
+
+**Still to build on the server** (**proposed**, #147):
+
+**A login for devices.** `/v1` takes a bearer token that needs the account
+password and lasts 30 days. Proposed: `POST /v1/tokens` also accepts an app
+password and returns a short-lived token, which the app renews by itself.
+Revoking the app password then ends the access when the token runs out, without
+a separate refresh token. Such a token must allow only what the app needs: a
+lost phone of an archivist must not open the archive for writing.
 
 ### Display
 

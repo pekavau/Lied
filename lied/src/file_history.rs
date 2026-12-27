@@ -306,10 +306,13 @@ async fn do_restore(
     .await
     {
         Ok(version_id) => {
-            let written = storage::Written {
-                bytes: version.size.unwrap_or_default(),
-                version_id,
+            let bytes = match version.size {
+                Some(size) => size,
+                None => storage::head_object(&state.s3, &state.config.s3_bucket, &version.key)
+                    .await
+                    .map_or(0, |head| head.size),
             };
+            let written = storage::Written { bytes, version_id };
             file_service::record_version(state, &created, &written).await;
             Ok(Restored {
                 stored: Stored {

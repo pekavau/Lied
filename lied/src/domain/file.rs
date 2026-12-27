@@ -881,6 +881,47 @@ pub async fn set_storage_version(
     Ok(())
 }
 
+/// Record that a file's content is stored completely, and its size (#146).
+pub async fn set_size(pool: &PgPool, id: Uuid, size: u64) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"UPDATE file SET size = $2 WHERE id = $1"#,
+        id,
+        i64::try_from(size).unwrap_or(i64::MAX),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// As [`set_size`], unless an upload has recorded it in the meantime.
+pub async fn set_size_if_unknown(pool: &PgPool, id: Uuid, size: u64) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"UPDATE file SET size = $2 WHERE id = $1 AND size IS NULL"#,
+        id,
+        i64::try_from(size).unwrap_or(i64::MAX),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// At most `limit` live files without a size, by id after `after`.
+pub async fn without_size(
+    pool: &PgPool,
+    after: Uuid,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT id FROM file
+           WHERE size IS NULL AND deleted_at IS NULL AND id > $1
+           ORDER BY id LIMIT $2"#,
+        after,
+        limit,
+    )
+    .fetch_all(pool)
+    .await
+}
+
 /// The object version recorded for a file, if any.
 pub async fn storage_version(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
     Ok(

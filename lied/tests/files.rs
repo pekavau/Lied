@@ -1232,6 +1232,243 @@ async fn my_parts_list_every_live_part_across_ensembles() {
     assert_eq!(status_of(&ctx, anonymous).await, 401);
 }
 
+/// An arrangement with one voice in a program, played by `anna`.
+struct PartWithFiles {
+    archivist: String,
+    anna: String,
+    org: Uuid,
+    arrangement: Uuid,
+    voice: Uuid,
+    /// The voice's `…/files`.
+    files: String,
+}
+
+async fn seed_part_with_files(ctx: &Ctx) -> PartWithFiles {
+    let (org, archivist) = seed_org_archivist(&ctx.state, "Stadtkapelle", "arch").await;
+    let (anna_id, anna) = seed_guest(&ctx.state, "anna").await;
+    let arrangement = seed_arrangement(&ctx.state, org, "Bolero").await;
+    let voice = seed_voice(&ctx.state, arrangement, "Flute 1").await;
+    let (_, item) = seed_program_item(&ctx.state, org, arrangement).await;
+    assign(&ctx.state, item, voice, anna_id).await;
+    PartWithFiles {
+        archivist,
+        anna,
+        org,
+        arrangement,
+        voice,
+        files: format!("/v1/orgs/{org}/arrangements/{arrangement}/voices/{voice}/files"),
+    }
+}
+
+/// #146: one list says what to fetch. A replaced file is another id, a
+/// deleted one is gone, and every listed file downloads with the size given.
+#[tokio::test]
+async fn my_parts_carry_their_files() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    let p = seed_part_with_files(&ctx).await;
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    assert_eq!(page["items"][0]["files"], serde_json::json!([]), "{page}");
+
+    let first = upload_pdf(&ctx, &p.archivist, &p.files, b"%PDF first").await;
+    // The full score is not the player's.
+    let score = format!("/v1/orgs/{}/arrangements/{}/files", p.org, p.arrangement);
+    upload_pdf(&ctx, &p.archivist, &score, b"%PDF score").await;
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    assert_eq!(
+        page["items"][0]["files"],
+        serde_json::json!([{
+            "id": first, "name": "part", "format": "pdf",
+            "mimeType": "application/pdf", "size": 10,
+        }])
+    );
+
+    let second = replace_pdf(
+        &ctx,
+        &p.archivist,
+        &format!("{}/{first}", p.files),
+        b"%PDF second, longer",
+    )
+    .await;
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    let files = page["items"][0]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{page}");
+    assert_eq!(files[0]["id"], second.to_string());
+    let bytes = content(&ctx, &p.anna, &format!("{}/{second}", p.files)).await;
+    assert_eq!(files[0]["size"], bytes.len());
+
+    lied::domain::file::soft_delete(&ctx.pool, second)
+        .await
+        .unwrap();
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    assert_eq!(page["items"][0]["files"], serde_json::json!([]), "{page}");
+}
+
+/// The files of Anna's only part.
+async fn my_files(ctx: &Ctx, anna: &str) -> Vec<serde_json::Value> {
+    let (_, page) = my_parts(ctx, anna, "").await;
+    page["items"][0]["files"].as_array().unwrap().clone()
+}
+
+/// One pass of the background check, over everything.
+async fn measure_all(ctx: &Ctx) {
+    let next = lied::file_service::measure_files(&ctx.state, Uuid::nil()).await;
+    assert!(next.is_nil(), "the pass went through");
+}
+
+/// #146: while a replacement uploads, its row is live but the object is still
+/// the old file's. No size says so, and the background check does not take the
+/// old content for the new.
+#[tokio::test]
+async fn a_file_that_is_still_uploading_has_no_size() {
+    let ctx = versioned(50).await;
+    let p = seed_part_with_files(&ctx).await;
+    let first = upload_pdf(&ctx, &p.archivist, &p.files, b"%PDF first").await;
+    let old = lied::domain::file::find_by_id(&ctx.pool, first)
+        .await
+        .unwrap()
+        .unwrap();
+    let (go, wait) = tokio::sync::oneshot::channel();
+    let slow = lied::file_service::store_replacement(
+        &ctx.state,
+        &old,
+        "application/pdf",
+        None,
+        HeldBack(Some(wait), Some(b"%PDF slow")),
+    );
+    let during = async {
+        while my_files(&ctx, &p.anna).await[0]["id"] == first.to_string() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        measure_all(&ctx).await;
+        let file = my_files(&ctx, &p.anna).await.remove(0);
+        assert!(file["size"].is_null(), "{file}");
+        go.send(()).unwrap();
+    };
+    let (stored, ()) = tokio::join!(slow, during);
+    stored.expect("stored");
+    assert_eq!(my_files(&ctx, &p.anna).await[0]["size"], 9);
+}
+
+/// #146: the background check gives a size to files that have none: stored
+/// before sizes or even versions were recorded, or cut off before recording.
+/// Not to one whose content never arrived, whether nothing is stored under its
+/// name or still the replaced file.
+#[tokio::test]
+async fn files_without_a_size_are_measured_in_the_background() {
+    let ctx = versioned(50).await;
+    let p = seed_part_with_files(&ctx).await;
+    let new = |name: &'static str| lied::domain::file::NewFile {
+        arrangement_id: p.arrangement,
+        voice_id: Some(p.voice),
+        name,
+        format: lied::domain::file::FileFormat::Pdf,
+        mime_type: "application/pdf",
+        derived_from_file_id: None,
+        conversion_quality: None,
+        created_by: None,
+    };
+    let id = upload_pdf(&ctx, &p.archivist, &p.files, b"%PDF first").await;
+    lied::domain::file::create(&ctx.pool, Uuid::now_v7(), new("lost"), 50)
+        .await
+        .expect("row without content");
+    let sizes = || async {
+        let files = my_files(&ctx, &p.anna).await;
+        files.iter().map(|f| f["size"].clone()).collect::<Vec<_>>()
+    };
+    for forget in [
+        "UPDATE file SET size = NULL",
+        "UPDATE file SET size = NULL, storage_version_id = NULL",
+    ] {
+        sqlx::query(forget).execute(&ctx.pool).await.unwrap();
+        measure_all(&ctx).await;
+        // "lost" comes before "part".
+        assert_eq!(sizes().await, [serde_json::Value::Null, 10.into()]);
+    }
+
+    // In a deleted voice there is nothing to measure; once it is back, there is.
+    sqlx::query("UPDATE file SET size = NULL")
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    for (sql, expected) in [
+        ("UPDATE voice SET deleted_at = now()", None),
+        ("UPDATE voice SET deleted_at = NULL", Some(10_i64)),
+    ] {
+        sqlx::query(sql).execute(&ctx.pool).await.unwrap();
+        measure_all(&ctx).await;
+        let size: Option<i64> = sqlx::query_scalar("SELECT size FROM file WHERE id = $1")
+            .bind(id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+        assert_eq!(size, expected, "{sql}");
+    }
+
+    // A replacement cut off before its bytes landed: the object is the old one's.
+    lied::domain::file::replace(&ctx.pool, id, Uuid::now_v7(), new("part"))
+        .await
+        .expect("replaced row");
+    measure_all(&ctx).await;
+    let nothing = [serde_json::Value::Null, serde_json::Value::Null];
+    assert_eq!(sizes().await, nothing);
+}
+
+/// #146: some WebDAV clients create an empty file and send the content after.
+/// The empty one is not offered as the new part.
+#[tokio::test]
+async fn an_empty_file_has_no_size() {
+    let ctx = versioned(50).await;
+    let p = seed_part_with_files(&ctx).await;
+    let id = upload_pdf(&ctx, &p.archivist, &p.files, b"").await;
+    measure_all(&ctx).await;
+    let file = my_files(&ctx, &p.anna).await.remove(0);
+    assert!(file["size"].is_null(), "{file}");
+    replace_pdf(&ctx, &p.archivist, &format!("{}/{id}", p.files), b"%PDF").await;
+    assert_eq!(my_files(&ctx, &p.anna).await[0]["size"], 4);
+}
+
+/// #146: the revision is the whole list's: the same on every page and on every
+/// read until something in the list changes.
+#[tokio::test]
+async fn the_revision_changes_with_anything_in_the_list() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    let p = seed_part_with_files(&ctx).await;
+    let revision = |query: &'static str| {
+        let (ctx, anna) = (&ctx, &p.anna);
+        async move {
+            let (status, page) = my_parts(ctx, anna, query).await;
+            assert_eq!(status, 200, "{page}");
+            page["revision"].as_str().unwrap().to_string()
+        }
+    };
+    let mut seen = vec![revision("").await];
+    assert_eq!(seen[0], revision("").await);
+    assert_eq!(seen[0], revision("?limit=1&offset=1").await, "every page");
+    assert_eq!(seen[0], revision("?sort=position:desc").await);
+
+    let file = upload_pdf(&ctx, &p.archivist, &p.files, b"%PDF first").await;
+    seen.push(revision("").await);
+    replace_pdf(
+        &ctx,
+        &p.archivist,
+        &format!("{}/{file}", p.files),
+        b"%PDF other",
+    )
+    .await;
+    seen.push(revision("").await);
+    for change in [
+        "UPDATE collection_item SET label = '7a'",
+        "UPDATE arrangement SET title = 'Boléro'",
+        "UPDATE part_assignment SET acknowledged_at = now()",
+        "UPDATE voice SET deleted_at = now()",
+    ] {
+        sqlx::query(change).execute(&ctx.pool).await.unwrap();
+        seen.push(revision("").await);
+    }
+    let distinct: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(distinct.len(), seen.len(), "{seen:?}");
+}
+
 // --- #119: what a musician reads, and the owner's archive setting ---
 
 /// A member of `org_id` with `role`, and a bearer token for them.
