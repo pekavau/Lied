@@ -1,0 +1,29 @@
+name: Advisories
+
+# The `cargo deny` gate in ci.yml only runs when something is pushed, but
+# RustSec publishes advisories against dependencies we already ship. This
+# checks main once a week, so a quiet repository still hears about them.
+#
+# A failed scheduled run notifies whoever last edited the cron line. GitHub
+# disables schedules in a public repository after 60 days without activity;
+# re-enable it from the Actions tab (or run it by hand there).
+
+on:
+  schedule:
+    # Mondays, off the hour: GitHub delays or drops runs at busy times.
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo deny advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories

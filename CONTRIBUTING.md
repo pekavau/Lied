@@ -39,7 +39,8 @@ CI enforces these gates on every PR, and all must pass before merge:
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test --all`
-- `cargo deny check` — dependency license + advisory policy (`deny.toml`)
+- `cargo deny check` — dependency license + advisory policy (`deny.toml`);
+  the advisories are also checked weekly on `main`
 - `cargo sqlx prepare --check` — the committed `.sqlx/` offline cache is in sync
 - the Docker image builds
 
