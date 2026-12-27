@@ -25,6 +25,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to initialize application state")?;
 
+    lied::file_service::keep_measuring(state.clone());
+
     let bind_addr = state.config.bind_addr;
     let app = lied::routes::build_router(state);
 

@@ -139,15 +139,22 @@ async fn key_of(state: &AppState, f: &file::File) -> Result<Option<String>, sqlx
         }))
 }
 
-/// Finish a write whose bytes are stored: record the object version on its
-/// `File` row, so this content stays reachable once it is replaced (#117),
-/// then see to it that the live file's content is the one on top
+/// Finish a write whose bytes are stored: record their size on its `File` row,
+/// which tells a syncing app that the file is complete (#146), and the object
+/// version, so this content stays reachable once it is replaced (#117), then see to it that the live file's content is the one on top
 /// ([`settle`]). Shared by every write path.
 ///
 /// Best effort: the bytes are stored and the file is good, so a failure is
 /// logged and does not fail the upload. [`keep_version_of`] gets another
 /// chance at the version before the file is overwritten.
 pub async fn record_version(state: &AppState, stored: &file::File, written: &storage::Written) {
+    // Not of an empty file: some WebDAV clients create one first and send the
+    // content after, and an app must not take it for the new part.
+    if written.bytes > 0 {
+        if let Err(error) = file::set_size(&state.db, stored.id, written.bytes).await {
+            tracing::error!(%error, file_id = %stored.id, "failed to record the size of a stored file");
+        }
+    }
     let Some(version_id) = &written.version_id else {
         return; // a bucket without versioning keeps no history
     };
@@ -221,6 +228,115 @@ async fn buried_live_file(
         return Ok(None);
     }
     Ok(Some((live, key, recorded)))
+}
+
+/// How often [`keep_measuring`] looks for files without a size.
+const MEASURE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Look for live files without a size every few minutes, for as long as the
+/// server runs. Uploads record theirs themselves; this is for the rest (#146):
+/// files stored before sizes were recorded, those that come back with a
+/// restored voice or arrangement, and those whose upload was cut off after the
+/// bytes had landed.
+pub fn keep_measuring(state: AppState) {
+    tokio::spawn(async move {
+        let mut after = Uuid::nil();
+        loop {
+            after = measure_files(&state, after).await;
+            tokio::time::sleep(MEASURE_INTERVAL).await;
+        }
+    });
+}
+
+/// One pass of [`keep_measuring`] over the live files without a size, in id
+/// order after `after`. Returns where the next pass goes on: at the start, or
+/// after the file it gave up at because the store kept failing, so that a few
+/// bad objects cannot hide the files behind them.
+pub async fn measure_files(state: &AppState, mut after: Uuid) -> Uuid {
+    const GIVE_UP_AFTER: u32 = 10;
+    let (mut failures, mut in_a_row) = (0_u32, 0_u32);
+    let next = 'pass: loop {
+        let batch = match file::without_size(&state.db, after, 100).await {
+            Ok(batch) => batch,
+            Err(error) => {
+                tracing::warn!(%error, "could not look up files without a size");
+                break after;
+            }
+        };
+        if batch.is_empty() {
+            break Uuid::nil();
+        }
+        for id in batch {
+            after = id;
+            match measure(state, id).await {
+                Ok(()) => in_a_row = 0,
+                Err(error) => {
+                    tracing::debug!(%error, file_id = %id, "could not measure a file");
+                    failures += 1;
+                    in_a_row += 1;
+                }
+            }
+            if in_a_row == GIVE_UP_AFTER {
+                break 'pass after;
+            }
+        }
+    };
+    if failures > 0 {
+        tracing::warn!(
+            failures,
+            "could not ask the store for the size of some files; apps skip them until it answers"
+        );
+    }
+    next
+}
+
+/// Record the size of a file that has none, if the object at its key is its
+/// own. It may not be: during an upload, and after one that was cut off, it is
+/// still the replaced file's, whose size would pass the old content off as the
+/// new one's.
+async fn measure(state: &AppState, id: Uuid) -> Result<(), String> {
+    let Some(f) = file::find_by_id(&state.db, id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    // No key: the voice or arrangement is deleted, so nobody is offered it.
+    let Some(key) = key_of(state, &f).await.map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let head = match storage::head_object(&state.s3, &state.config.s3_bucket, &key).await {
+        Ok(head) => head,
+        Err(storage::StorageError::NotFound) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let recorded = file::storage_version(&state.db, id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let own = if recorded.is_some() && recorded == head.version_id {
+        true
+    } else {
+        // Written after the row was, and not known as another file's. The
+        // store tells the time in whole seconds.
+        let written = head
+            .modified
+            .map(|at| chrono::DateTime::<chrono::Utc>::from(at).timestamp());
+        written.is_some_and(|at| at >= f.created_at.timestamp())
+            && match &head.version_id {
+                Some(version) => {
+                    file::adopt_storage_version(&state.db, id, recorded.as_deref(), version)
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+                None => true,
+            }
+    };
+    if own && head.size > 0 {
+        file::set_size_if_unknown(&state.db, id, head.size)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// How long [`keep_version_of`] may take. It only secures the history, so a

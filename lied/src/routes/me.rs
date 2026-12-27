@@ -23,7 +23,7 @@ use crate::domain::membership::{self, Role};
 use crate::domain::user::User;
 use crate::error::AppError;
 use crate::listing;
-use crate::pagination::{Page, PageParams};
+use crate::pagination::PageParams;
 use crate::routes::openapi::{CommonErrors, Validation400};
 use crate::routes::params::ApiListQuery;
 use crate::state::AppState;
@@ -157,6 +157,8 @@ pub(crate) struct MyPart {
     pub item: MyPartItem,
     pub arrangement: MyPartArrangement,
     pub voice: MyPartVoice,
+    /// The voice's files; empty if it has none.
+    pub files: Vec<access::PartFile>,
     pub notified_at: Option<chrono::DateTime<chrono::Utc>>,
     pub acknowledged_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -189,10 +191,24 @@ impl From<access::Part> for MyPart {
                 name: p.voice_name,
                 instrument_ids: p.voice_instrument_ids,
             },
+            files: p.files,
             notified_at: p.notified_at,
             acknowledged_at: p.acknowledged_at,
         }
     }
+}
+
+/// A page of the caller's parts.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MyParts {
+    pub items: Vec<MyPart>,
+    pub total: i64,
+    pub limit: u32,
+    pub offset: u32,
+    /// Stands for the whole filtered list, not just this page: the same on
+    /// every page as long as nothing in the list changes, files included.
+    pub revision: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,6 +269,18 @@ fn part_filters(raw: &listing::RawFilters) -> Result<access::PartFilters, AppErr
 /// without walking every organization. A part disappears when its
 /// assignment is removed or its piece, collection, voice or arrangement is
 /// deleted.
+///
+/// **Keeping a copy in sync.** Each part carries its voice's files, so one
+/// pass over this list says what to fetch
+/// (`GET …/voices/{voiceId}/files/{fileId}`):
+///
+/// - A file's `id` stands for its content. Fetch the ids you do not have.
+/// - Skip a file whose `size` is `null`: it is still being stored. Keep what
+///   you have for that part and look again later.
+/// - Read all pages, and use them only if every page has the same `revision`;
+///   otherwise the list changed in between, so start over. Remove local parts
+///   only after such a complete pass.
+/// - If `revision` is the one of your last complete pass, nothing changed.
 #[utoipa::path(
     get,
     path = "/me/parts",
@@ -270,7 +298,7 @@ fn part_filters(raw: &listing::RawFilters) -> Result<access::PartFilters, AppErr
     security(("bearer" = []), ("session" = [])),
     responses(
         (status = 200, description = "Paginated list of the caller's parts",
-            body = inline(Page<MyPart>)),
+            body = MyParts),
         CommonErrors,
         Validation400,
     )
@@ -282,7 +310,7 @@ async fn list_my_parts(
         params: q,
         filters: raw_filters,
     }: ApiListQuery<PartsQuery>,
-) -> Result<Json<Page<MyPart>>, AppError> {
+) -> Result<Json<MyParts>, AppError> {
     let (limit, offset) = PageParams {
         limit: q.limit,
         offset: q.offset,
@@ -296,7 +324,7 @@ async fn list_my_parts(
     .map_err(AppError::Validation)?;
     let filters = part_filters(&raw_filters)?;
 
-    let (parts, total) = access::list_parts(
+    let page = access::list_parts(
         &state.db,
         auth.user.id,
         filters,
@@ -306,11 +334,12 @@ async fn list_my_parts(
         i64::from(offset),
     )
     .await?;
-    Ok(Json(Page {
-        items: parts.into_iter().map(MyPart::from).collect(),
-        total,
+    Ok(Json(MyParts {
+        items: page.parts.into_iter().map(MyPart::from).collect(),
+        total: page.total,
         limit,
         offset,
+        revision: page.revision,
     }))
 }
 
