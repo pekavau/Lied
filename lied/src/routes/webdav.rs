@@ -8,21 +8,27 @@
 //! drives the request through `dav-server`, honoring soft-delete and per-role
 //! visibility (issue #8). The filesystem backend lives in [`crate::webdav`].
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 use dav_server::DavHandler;
+use tower_governor::key_extractor::{KeyExtractor, SmartIpKeyExtractor};
 
-use crate::auth::webdav::{authenticate, AuthenticatedWebDavUser};
+use crate::auth::login_failures::{Admission, LoginFailures};
+use crate::auth::webdav::{authenticate, AuthenticatedWebDavUser, Refusal, WebDavAuthError};
+use crate::domain::audit_log::{audit, AuditContext};
 use crate::state::AppState;
 use crate::webdav::LiedFs;
 
 pub fn router(state: &AppState) -> Router<AppState> {
+    let failures = Arc::new(LoginFailures::new(state.config.ratelimit_login_per_min));
     Router::new()
         // `/*path` does not match an empty rest, and clients are often given
         // an address with its trailing slash.
@@ -43,7 +49,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         // path (favicon, `/admin/`, typos) would answer `401 WWW-Authenticate:
         // Basic` instead of a clean 404 (issue #15, bug 1).
         .route_layer(middleware::from_fn_with_state(
-            state.clone(),
+            (state.clone(), failures),
             app_password_auth,
         ))
 }
@@ -53,9 +59,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
 /// authenticated user id/username are inserted into the request
 /// extensions for downstream handlers; on failure, short-circuits with
 /// `401` + `WWW-Authenticate: Basic` (RFC 7617) without reaching any
-/// handler.
+/// handler. The client is never told why; the log and the audit row say it
+/// (issue #142).
 async fn app_password_auth(
-    State(state): State<AppState>,
+    State((state, failures)): State<(AppState, Arc<LoginFailures>)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -80,8 +87,75 @@ async fn app_password_auth(
             request.extensions_mut().insert(user);
             next.run(request).await
         }
-        Err(_) => unauthorized_response(),
+        Err(WebDavAuthError::Missing) => unauthorized_response(),
+        Err(WebDavAuthError::Refused(refusal)) => {
+            let address = SmartIpKeyExtractor.extract(&request).ok();
+            // The address may come from a header the client can forge; the
+            // peer is who really connected (the proxy, if there is one).
+            let peer = request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(peer)| peer.ip());
+            record_refusal(&state, &failures, &refusal, address, peer, request_id).await;
+            unauthorized_response()
+        }
+        // Not a 401: the client would report, or even forget, a password that
+        // is fine.
+        Err(WebDavAuthError::Database(error)) => {
+            tracing::error!(%error, "webdav login failed on the database");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
+}
+
+/// Log and audit a failed login, unless it only repeats a recent one
+/// ([`LoginFailures`]).
+async fn record_refusal(
+    state: &AppState,
+    failures: &LoginFailures,
+    refusal: &Refusal,
+    address: Option<IpAddr>,
+    peer: Option<IpAddr>,
+    request_id: Option<uuid::Uuid>,
+) {
+    let reason = refusal.reason;
+    let username = refusal.username.as_deref();
+    let admission = failures.admit(address, username.unwrap_or_default(), reason);
+    let address = address.map(|a| a.to_string());
+    let peer = peer.map(|p| p.to_string());
+    match admission {
+        Admission::Record => {}
+        Admission::LimitReached => {
+            tracing::warn!(
+                address,
+                peer,
+                "webdav login failed: too many different failures from this \
+                 address, leaving out more for up to a minute"
+            );
+            return;
+        }
+        Admission::Skip => return,
+    }
+    tracing::warn!(username, address, peer, reason, "webdav login failed");
+    audit(
+        &state.db,
+        &AuditContext {
+            actor_user_id: refusal.user_id,
+            org_id: None,
+            request_id,
+        },
+        "auth.login_failed",
+        "user",
+        refusal.user_id,
+        serde_json::json!({
+            "username": username,
+            "via": "webdav",
+            "address": address,
+            "peer": peer,
+            "reason": reason,
+        }),
+    )
+    .await;
 }
 
 fn unauthorized_response() -> Response {

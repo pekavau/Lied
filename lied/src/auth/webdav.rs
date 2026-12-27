@@ -12,7 +12,7 @@ use base64::Engine;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::auth::app_password::{prefix_of, verify_token};
+use crate::auth::app_password::{prefix_of, verify_token, TOKEN_PREFIX};
 use crate::domain::app_password as app_password_repo;
 use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::user as user_repo;
@@ -25,12 +25,26 @@ pub struct AuthenticatedWebDavUser {
 
 #[derive(thiserror::Error, Debug)]
 pub enum WebDavAuthError {
-    #[error("missing or malformed Authorization header")]
-    MissingOrMalformed,
-    #[error("invalid credentials")]
-    InvalidCredentials,
+    /// No `Authorization` header: how a client normally opens, waiting to be
+    /// asked for credentials. Not a failed login.
+    #[error("no credentials")]
+    Missing,
+    #[error("login refused: {}", .0.reason)]
+    Refused(Refusal),
     #[error("database error")]
     Database(#[from] sqlx::Error),
+}
+
+/// A failed login, as far as it may be recorded: never the password.
+#[derive(Debug)]
+pub struct Refusal {
+    /// The account named, if there is one.
+    pub user_id: Option<Uuid>,
+    /// That account's username. `None` if there is no such account: what was
+    /// sent may be a password typed into the wrong field.
+    pub username: Option<String>,
+    /// A stable word for the log and the audit row.
+    pub reason: &'static str,
 }
 
 /// Decode an `Authorization: Basic <base64>` header value into
@@ -39,6 +53,11 @@ fn decode_basic_auth(header_value: &str) -> Option<(String, String)> {
     let encoded = header_value.strip_prefix("Basic ")?;
     let decoded = STANDARD.decode(encoded).ok()?;
     let text = String::from_utf8(decoded).ok()?;
+    // Postgres text cannot hold a NUL, so querying with one would look like a
+    // database failure.
+    if text.contains('\0') {
+        return None;
+    }
     let (username, token) = text.split_once(':')?;
     Some((username.to_string(), token.to_string()))
 }
@@ -46,29 +65,41 @@ fn decode_basic_auth(header_value: &str) -> Option<(String, String)> {
 /// Resolve an `Authorization` header value into an authenticated WebDAV
 /// user via app-password Basic auth. On success, stamps `last_used_at` on
 /// the matched app password and audits `auth.app_password_used`. On
-/// failure, audits nothing by itself — the caller (see
-/// [`crate::routes::webdav`]) decides whether a failed WebDAV auth attempt
-/// is worth its own row to satisfy "every auth event" from docs/design.md.
+/// failure, records nothing by itself: the caller ([`crate::routes::webdav`])
+/// knows the client's address and records the [`Refusal`], throttled.
 pub async fn authenticate(
     pool: &PgPool,
     authorization_header: Option<&str>,
     request_id: Option<Uuid>,
 ) -> Result<AuthenticatedWebDavUser, WebDavAuthError> {
-    let header_value = authorization_header.ok_or(WebDavAuthError::MissingOrMalformed)?;
-    let (username, token) =
-        decode_basic_auth(header_value).ok_or(WebDavAuthError::MissingOrMalformed)?;
+    let header_value = authorization_header.ok_or(WebDavAuthError::Missing)?;
+    let Some((username, token)) = decode_basic_auth(header_value) else {
+        return Err(WebDavAuthError::Refused(Refusal {
+            user_id: None,
+            username: None,
+            reason: "malformed_header",
+        }));
+    };
 
     let candidate_user = user_repo::find_by_username(pool, &username).await?;
 
     let Some(candidate_user) = candidate_user else {
-        return Err(WebDavAuthError::InvalidCredentials);
+        return Err(WebDavAuthError::Refused(Refusal {
+            user_id: None,
+            username: None,
+            reason: "unknown_user",
+        }));
     };
 
     let prefix = prefix_of(&token);
     let candidates =
         app_password_repo::find_candidates_by_prefix(pool, candidate_user.id, &prefix).await?;
 
-    for candidate in candidates {
+    // A revoked one is told by its prefix alone. Verifying it would cost an
+    // argon2 hash per request, for as long as a lost device keeps retrying.
+    let only_revoked = !candidates.is_empty() && candidates.iter().all(|c| c.revoked);
+
+    for candidate in candidates.into_iter().filter(|c| !c.revoked) {
         if verify_token(&token, &candidate.hash).unwrap_or(false) {
             app_password_repo::touch_last_used(pool, candidate.id).await?;
 
@@ -93,7 +124,20 @@ pub async fn authenticate(
         }
     }
 
-    Err(WebDavAuthError::InvalidCredentials)
+    // The account password, or an app password a client has mangled, does not
+    // even look like one: a different mistake from a wrong or shortened one.
+    let reason = if only_revoked {
+        "revoked"
+    } else if token.starts_with(TOKEN_PREFIX) {
+        "wrong_app_password"
+    } else {
+        "not_an_app_password"
+    };
+    Err(WebDavAuthError::Refused(Refusal {
+        user_id: Some(candidate_user.id),
+        username: Some(candidate_user.username),
+        reason,
+    }))
 }
 
 #[cfg(test)]
@@ -117,6 +161,14 @@ mod tests {
     #[test]
     fn decode_basic_auth_rejects_malformed_base64() {
         assert!(decode_basic_auth("Basic not-valid-base64!!!").is_none());
+    }
+
+    #[test]
+    fn decode_basic_auth_rejects_nul_which_postgres_cannot_store() {
+        for credentials in ["a\0b:x", "ab:x\0"] {
+            let header = format!("Basic {}", STANDARD.encode(credentials));
+            assert!(decode_basic_auth(&header).is_none());
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, hash\n        FROM app_password\n        WHERE user_id = $1 AND prefix = $2 AND revoked_at IS NULL\n        ",
+  "query": "\n        SELECT id, user_id, hash, revoked_at IS NOT NULL AS \"revoked!\"\n        FROM app_password\n        WHERE user_id = $1 AND prefix = $2\n        ORDER BY revoked_at IS NOT NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,11 @@
         "ordinal": 2,
         "name": "hash",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "revoked!",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -28,8 +33,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "85aaf8f7e04c1c55a634f54ce9907d2a090e14cbbe791e2f8af0ab5b94c820ff"
+  "hash": "fed4b937ebb88e904abd3155faff4b4a3e7df81023aec8b308d93e83100745a2"
 }

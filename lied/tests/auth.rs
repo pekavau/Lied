@@ -438,6 +438,145 @@ async fn webdav_app_password_use_is_audited_and_touches_last_used_at() {
     assert_eq!(audited, 1);
 }
 
+/// `PROPFIND /my-parts/` from `address` with the given `Authorization` value.
+async fn webdav_status(app: &axum::Router, address: &str, authorization: Option<&str>) -> u16 {
+    let mut request = axum::http::Request::builder()
+        .method("PROPFIND")
+        .uri("/my-parts/")
+        .header("Depth", "1")
+        .header("X-Forwarded-For", address);
+    if let Some(value) = authorization {
+        request = request.header(axum::http::header::AUTHORIZATION, value);
+    }
+    let request = with_peer_ip(request.body(axum::body::Body::empty()).unwrap());
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("request should run")
+        .status()
+        .as_u16()
+}
+
+fn basic(username: &str, password: &str) -> String {
+    let encoded = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("{username}:{password}"),
+    );
+    format!("Basic {encoded}")
+}
+
+async fn login_failures(pool: &PgPool) -> Vec<(Option<Uuid>, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT actor_user_id, payload FROM audit_log
+         WHERE action = 'auth.login_failed' ORDER BY at, id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("audit rows")
+}
+
+/// Issue #142: a failed WebDAV login says why in the audit log, and only
+/// there; the client gets the same 401 every time.
+#[tokio::test]
+async fn a_failed_webdav_login_is_audited_with_its_reason() {
+    let db = TestDb::create_and_migrate().await;
+    let anna = bootstrap_admin(&db.pool, "anna", "correct horse battery staple").await;
+    let (_, valid) = lied::domain::app_password::issue(&db.pool, anna.id, "phone")
+        .await
+        .expect("issue");
+    let (old, revoked) = lied::domain::app_password::issue(&db.pool, anna.id, "old phone")
+        .await
+        .expect("issue");
+    lied::domain::app_password::revoke(&db.pool, old.id, anna.id)
+        .await
+        .expect("revoke");
+    let app = build_test_app(db.pool.clone()).await;
+    let shortened = &valid[..valid.len() - 2];
+
+    let attempts = [
+        (basic("anna", shortened), Some("anna"), "wrong_app_password"),
+        (
+            basic("anna", "correct horse battery staple"),
+            Some("anna"),
+            "not_an_app_password",
+        ),
+        (basic("anna", &revoked), Some("anna"), "revoked"),
+        // Not the name that was sent: it may be a password in the wrong field.
+        (basic(&valid, "anna"), None, "unknown_user"),
+        // Not a database error, which would be logged on every request.
+        (basic("an\0na", "x"), None, "malformed_header"),
+    ];
+    // The opening request of every client carries no credentials: no failure.
+    assert_eq!(webdav_status(&app, "192.0.2.7", None).await, 401);
+    for (authorization, ..) in &attempts {
+        let status = webdav_status(&app, "192.0.2.7", Some(authorization)).await;
+        assert_eq!(status, 401);
+    }
+    assert_eq!(
+        webdav_status(&app, "192.0.2.7", Some(&basic("anna", &valid))).await,
+        207
+    );
+
+    let recorded = login_failures(&db.pool).await;
+    assert_eq!(recorded.len(), attempts.len(), "{recorded:?}");
+    for ((actor, payload), (_, username, reason)) in recorded.iter().zip(&attempts) {
+        assert_eq!(
+            *payload,
+            serde_json::json!({
+                "username": username,
+                "via": "webdav",
+                "address": "192.0.2.7",
+                "peer": "127.0.0.1",
+                "reason": reason,
+            })
+        );
+        assert_eq!(*actor, (*username == Some("anna")).then_some(anna.id));
+    }
+}
+
+/// Issue #142: a sync client repeats a wrong password on every request.
+#[tokio::test]
+async fn a_retrying_webdav_client_does_not_flood_the_audit_log() {
+    let db = TestDb::create_and_migrate().await;
+    let app = build_test_app(db.pool.clone()).await;
+    for _ in 0..30 {
+        let wrong = basic("anna", "lied_wrong");
+        assert_eq!(webdav_status(&app, "192.0.2.7", Some(&wrong)).await, 401);
+    }
+    assert_eq!(login_failures(&db.pool).await.len(), 1);
+
+    // Many usernames: invented ones are one and the same failure, real ones
+    // are recorded up to LIED_RATELIMIT_LOGIN_PER_MIN per address.
+    let limit = test_config().ratelimit_login_per_min as usize;
+    for n in 0..limit + 5 {
+        let guess = basic(&format!("invented{n}"), "lied_wrong");
+        assert_eq!(webdav_status(&app, "192.0.2.7", Some(&guess)).await, 401);
+    }
+    assert_eq!(login_failures(&db.pool).await.len(), 1);
+    for n in 0..limit + 5 {
+        let name = format!("user{n}");
+        bootstrap_admin(&db.pool, &name, "correct horse battery staple").await;
+        let guess = basic(&name, "lied_wrong");
+        assert_eq!(webdav_status(&app, "192.0.2.7", Some(&guess)).await, 401);
+    }
+    assert_eq!(login_failures(&db.pool).await.len(), limit);
+
+    // Another address is not affected by it.
+    let wrong = basic("anna", "lied_wrong");
+    assert_eq!(webdav_status(&app, "192.0.2.8", Some(&wrong)).await, 401);
+    assert_eq!(login_failures(&db.pool).await.len(), limit + 1);
+}
+
+/// Issue #142: a database failure is not a wrong password.
+#[tokio::test]
+async fn a_webdav_login_without_a_database_is_a_500() {
+    let db = TestDb::create_and_migrate().await;
+    let app = build_test_app(db.pool.clone()).await;
+    db.pool.close().await;
+    let status = webdav_status(&app, "192.0.2.7", Some(&basic("anna", "lied_x"))).await;
+    assert_eq!(status, 500);
+}
+
 // ---------------------------------------------------------------------------
 // Bearer tokens authenticate `/v1` requests; expired/invalid tokens 401.
 // ---------------------------------------------------------------------------

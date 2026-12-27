@@ -8,6 +8,7 @@ pub mod authz;
 pub mod csrf;
 pub mod extractors;
 pub mod jwt;
+pub mod login_failures;
 pub mod password;
 pub mod ratelimit;
 pub mod session;

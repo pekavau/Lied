@@ -31,6 +31,7 @@ pub struct AppPasswordCandidate {
     pub id: Uuid,
     pub user_id: Uuid,
     pub hash: String,
+    pub revoked: bool,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -166,9 +167,11 @@ pub async fn revoke(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<bool, sqlx
     Ok(result.rows_affected() > 0)
 }
 
-/// Candidate rows for WebDAV Basic-auth resolution: active app passwords
-/// for `user_id` whose `prefix` matches. Typically returns exactly one row;
-/// the caller argon2-verifies the plaintext against each candidate's hash.
+/// Candidate rows for WebDAV Basic-auth resolution: app passwords for
+/// `user_id` whose `prefix` matches, active ones first. Typically returns
+/// exactly one row; the caller argon2-verifies the plaintext against each
+/// active candidate's hash. Revoked ones are included so that a failed login can be
+/// recorded as "revoked" (issue #142): **the caller must refuse them**.
 pub async fn find_candidates_by_prefix(
     pool: &PgPool,
     user_id: Uuid,
@@ -176,9 +179,10 @@ pub async fn find_candidates_by_prefix(
 ) -> Result<Vec<AppPasswordCandidate>, sqlx::Error> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, user_id, hash
+        SELECT id, user_id, hash, revoked_at IS NOT NULL AS "revoked!"
         FROM app_password
-        WHERE user_id = $1 AND prefix = $2 AND revoked_at IS NULL
+        WHERE user_id = $1 AND prefix = $2
+        ORDER BY revoked_at IS NOT NULL
         "#,
         user_id,
         prefix,
@@ -192,6 +196,7 @@ pub async fn find_candidates_by_prefix(
             id: row.id,
             user_id: row.user_id,
             hash: row.hash,
+            revoked: row.revoked,
         })
         .collect())
 }

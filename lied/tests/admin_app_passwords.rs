@@ -510,3 +510,48 @@ async fn the_page_sends_anonymous_callers_to_login() {
         "/admin/login"
     );
 }
+
+/// Issue #142: a device needs an address, a username and the password; each is
+/// a field to copy, and the address is complete.
+#[tokio::test]
+async fn the_page_offers_the_address_username_and_password_to_copy() {
+    let ctx = Ctx::new().await;
+    seed_user(&ctx.state, "mus").await;
+    let browser = Browser::login(&ctx.app, "mus").await;
+    let page_with = |headers: Vec<(&'static str, &'static str)>| {
+        let (app, mut request) = (ctx.app.clone(), browser.get("/admin/app-passwords"));
+        for (name, value) in headers {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        async move { body_text(app.oneshot(request).await.unwrap()).await }
+    };
+
+    let page = page_with(vec![("host", "192.0.2.1:8090")]).await;
+    assert!(page.contains(r#"value="http://192.0.2.1:8090/my-parts/""#));
+    assert!(page.contains(r#"id="webdav-username" value="mus""#));
+    assert!(!page.contains(r#"id="webdav-password""#));
+
+    let proxied = vec![
+        ("host", "lied:8080"),
+        ("x-forwarded-host", "noten.example.org, lied.internal"),
+        ("x-forwarded-proto", "https"),
+    ];
+    let page = page_with(proxied).await;
+    assert!(page.contains(r#"value="https://noten.example.org/my-parts/""#));
+
+    let hostile = vec![("host", r#""><b>x"#)];
+    assert!(!page_with(hostile).await.contains("<b>x"), "escaped");
+
+    let created = post_form(
+        &ctx.app,
+        &browser,
+        "/admin/app-passwords",
+        &[("name", "Phone")],
+        &form_csrf(&page),
+    )
+    .await;
+    let created = body_text(created).await;
+    let field = format!(r#"id="webdav-password" value="{}""#, shown_token(&created));
+    assert!(created.contains(&field));
+    assert!(created.contains(r#"data-copy="webdav-password" hidden"#));
+}

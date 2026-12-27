@@ -166,6 +166,7 @@ From an empty instance to a musician holding their part:
 6. Each musician logs in once, creates an **app password** on the
    *App passwords* page, and points their reader or sync app at
    `http://<host>:8080/my-parts/` with their username and that app password.
+   The page shows all three with copy buttons.
    It holds only the parts assigned to them, one file per piece in the order of
    the program. Staff who also play use the same address. The whole tree is at
    `http://<host>:8080/orgs/<org-slug>/`: musicians see the arrangements they
@@ -223,7 +224,16 @@ S3-compatible store.
   whose output is the secret, e.g. `pass`, `op read`, `vault kv get`). The
   signing key should be 32 random bytes.
 - **HTTPS** belongs in a reverse proxy in front of Lied; set
-  `LIED_SECURE_COOKIES=true` once it is in place.
+  `LIED_SECURE_COOKIES=true` once it is in place. Have the proxy pass on the
+  host name (`Host` or `X-Forwarded-Host`), which the *App passwords* page
+  shows as the address for devices. Have it *set* `X-Forwarded-For` to the
+  client's address, not append to what the client sent (nginx: `$remote_addr`,
+  not `$proxy_add_x_forwarded_for`): Lied uses the first entry for the login
+  rate limit and the log.
+- **A device cannot connect?** Look for `webdav login failed` in the server's
+  log: it names the username (if there is such an account), the client's
+  address and the reason, such as a revoked app password or the account
+  password used in its place.
 - **First administrator:** `lied-server create-admin --username … --display-name … --email …`.
 - `/healthz` (process up) and `/readyz` (Postgres and storage reachable) are
   for your orchestrator; `/metrics` is off unless `LIED_METRICS_ENABLED=true`.
