@@ -4,6 +4,8 @@
 //! and the CSRF contract the pages render. `/v1` behaviour is covered by
 //! `tests/global_annotations.rs`.
 
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -11,11 +13,7 @@ use lied::auth;
 use lied::config::{AppConfig, Secret};
 use lied::domain::{arrangement, membership, organization, user};
 use lied::state::AppState;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -26,7 +24,7 @@ const PASSWORD: &str = "console-test-password";
 // ---------------------------------------------------------------------------
 
 struct Ctx {
-    _pg: ContainerAsync<Postgres>,
+    _pg: common::SharedServer,
     pool: PgPool,
     app: axum::Router,
     state: AppState,
@@ -38,24 +36,7 @@ impl Ctx {
     }
 
     async fn with_page_size(max_page_size: u32) -> Self {
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start postgres");
-        let port = pg.get_host_port_ipv4(5432).await.expect("pg port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-            ))
-            .await
-            .expect("connect pg");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
 
         let state = test_state(pool.clone(), test_config(max_page_size));
         let app = lied::routes::build_router(state.clone());

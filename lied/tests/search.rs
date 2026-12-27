@@ -9,51 +9,26 @@
 //!
 //! Harness copied from `tests/arrangements.rs` (the established pattern).
 
+mod common;
+
 use std::sync::Arc;
 
 use lied::auth;
 use lied::config::{AppConfig, Secret};
 use lied::domain::{arrangement, membership, organization, tag, user, voice, work};
 use lied::state::AppState;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 struct TestDb {
-    _container: ContainerAsync<Postgres>,
+    _container: common::SharedServer,
     pool: PgPool,
 }
 
 impl TestDb {
     async fn create_and_migrate() -> Self {
-        let container = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("failed to start postgres container");
-
-        let host = container.get_host().await.expect("container host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("container port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(&url)
-            .await
-            .expect("failed to connect to container postgres");
-
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrations should apply cleanly");
+        let (container, pool) = common::test_db().await;
 
         Self {
             _container: container,

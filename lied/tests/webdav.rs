@@ -5,38 +5,20 @@
 //! a musician sees only the ones they hold a part assignment on, and
 //! soft-deleted arrangements are hidden from everyone.
 
+mod common;
+
 use lied::webdav::access::{resolve_org_visibility, visible_arrangement_slugs, Visibility};
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 struct TestDb {
-    _container: ContainerAsync<Postgres>,
+    _container: common::SharedServer,
     pool: PgPool,
 }
 
 impl TestDb {
     async fn create_and_migrate() -> Self {
-        let container = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start postgres");
-        let host = container.get_host().await.expect("host");
-        let port = container.get_host_port_ipv4(5432).await.expect("port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrations apply");
+        let (container, pool) = common::test_db().await;
         Self {
             _container: container,
             pool,

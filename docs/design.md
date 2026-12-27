@@ -1494,7 +1494,7 @@ Concretizes the Architecture section. The backend is Rust + axum, the admin UI i
 
 ### Testing
 - **`cargo test`** native runner.
-- **`testcontainers`** for ephemeral Postgres + RustFS in integration tests (the pinned image is in `lied/tests/common`); no fixture pollution between tests.
+- **`testcontainers`** for ephemeral Postgres + RustFS in integration tests (the pinned image is in `lied/tests/common`), shared by the tests of one binary. Each test has a database and a bucket of its own, so there is no fixture pollution between tests (#135).
 - **Snapshots:** the `/v1` contract is pinned by the committed `docs/openapi.json` (`openapi_snapshot_is_current`). `insta` is a dev-dependency for response-shape snapshots, but no test uses it yet.
 
 ### Deferred (see Phase cuts)

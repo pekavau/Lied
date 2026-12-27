@@ -9,6 +9,8 @@
 //! An operation that gains an `ETag` in the spec without being added here fails
 //! the coverage check, so the two cannot drift apart.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -18,10 +20,6 @@ use lied::domain::{membership, organization, user};
 use lied::routes::openapi::ApiDoc;
 use lied::state::AppState;
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::ImageExt;
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
@@ -185,23 +183,7 @@ impl Client {
 
 #[tokio::test]
 async fn every_declared_etag_is_sent() {
-    let pg = Postgres::default()
-        .with_tag("16-alpine")
-        .start()
-        .await
-        .expect("start pg");
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&format!(
-            "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-        ))
-        .await
-        .expect("connect");
-    sqlx::migrate!("../migrations")
-        .run(&pool)
-        .await
-        .expect("migrate");
+    let (_pg, pool) = common::test_db().await;
 
     // A system admin: owner-equivalent in every org, and the one caller who
     // may create users and orgs.

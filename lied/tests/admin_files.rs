@@ -23,16 +23,10 @@ use lied::config::{AppConfig, Secret};
 use lied::domain::{arrangement, file, membership, organization, user, voice};
 use lied::state::AppState;
 use lied::storage;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::GenericImage;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const BUCKET: &str = "lied-test";
 const BOUNDARY: &str = "X-LIED-CONSOLE-BOUNDARY";
 const PASSWORD: &str = "console-test-password";
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
@@ -43,8 +37,8 @@ const PDF_V2: &[u8] = b"%PDF-1.4\nreplacement bytes\ntrailer<<>>\n%%EOF\n";
 // ---------------------------------------------------------------------------
 
 struct Ctx {
-    _pg: ContainerAsync<Postgres>,
-    _store: ContainerAsync<GenericImage>,
+    _pg: common::SharedServer,
+    _store: common::SharedServer,
     pool: PgPool,
     app: axum::Router,
     state: AppState,
@@ -64,32 +58,16 @@ impl Ctx {
     }
 
     async fn build(max_upload_bytes: u64, max_page_size: u32, max_files_per_voice: u32) -> Self {
-        let pg = Postgres::default()
-            .with_tag("16-alpine")
-            .start()
-            .await
-            .expect("start postgres");
-        let pg_port = pg.get_host_port_ipv4(5432).await.expect("pg port");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{pg_port}/postgres"
-            ))
-            .await
-            .expect("connect pg");
-        sqlx::migrate!("../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+        let (pg, pool) = common::test_db().await;
 
         // Object storage: the pinned RustFS image (tests/common).
-        let (store, endpoint) = common::start_object_store().await;
+        let (store, endpoint, bucket) = common::test_bucket().await;
 
         let state = test_state(
             pool.clone(),
             test_config(
                 endpoint,
+                bucket,
                 max_upload_bytes,
                 max_page_size,
                 max_files_per_voice,
@@ -98,7 +76,7 @@ impl Ctx {
         state
             .s3
             .create_bucket()
-            .bucket(BUCKET)
+            .bucket(&state.config.s3_bucket)
             .send()
             .await
             .expect("create bucket");
@@ -116,6 +94,7 @@ impl Ctx {
 
 fn test_config(
     s3_endpoint: String,
+    s3_bucket: String,
     max_upload_bytes: u64,
     max_page_size: u32,
     max_files_per_voice: u32,
@@ -124,7 +103,7 @@ fn test_config(
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         database_url: Secret::from("postgres://unused/unused".to_string()),
         s3_endpoint,
-        s3_bucket: BUCKET.to_string(),
+        s3_bucket,
         s3_access_key_id: Secret::from(common::ACCESS_KEY.to_string()),
         s3_secret_access_key: Secret::from(common::SECRET_KEY.to_string()),
         s3_region: "us-east-1".to_string(),
@@ -593,7 +572,7 @@ async fn archivist_uploads_replaces_deletes_and_restores_a_score_file() {
     assert_eq!(audit_count(&ctx.pool, "file.replace").await, 1);
 
     let key = file::derived_key(&fx.org_slug, &fx.arr_slug, None, "score", "pdf");
-    let head = storage::head_object(&ctx.state.s3, BUCKET, &key)
+    let head = storage::head_object(&ctx.state.s3, &ctx.state.config.s3_bucket, &key)
         .await
         .expect("object lives at the derived key");
     assert_eq!(
@@ -693,7 +672,7 @@ async fn voice_file_upload_lands_under_the_voice_prefix_and_a_hostile_name_canno
         ),
         "voice files live under the voice prefix"
     );
-    storage::head_object(&ctx.state.s3, BUCKET, &key)
+    storage::head_object(&ctx.state.s3, &ctx.state.config.s3_bucket, &key)
         .await
         .expect("object stored inside the voice prefix, not above it");
 }
@@ -896,7 +875,7 @@ async fn unsupported_format_and_oversize_uploads_render_friendly_errors() {
     );
     let key = file::derived_key(&fx.org_slug, &fx.arr_slug, None, "score", "pdf");
     assert!(
-        storage::head_object(&ctx.state.s3, BUCKET, &key)
+        storage::head_object(&ctx.state.s3, &ctx.state.config.s3_bucket, &key)
             .await
             .is_err(),
         "no object written for an over-limit upload"
@@ -1209,7 +1188,7 @@ async fn a_replacement_of_a_different_format_is_refused() {
         "the rejected replace kept the row"
     );
     let key = file::derived_key(&fx.org_slug, &fx.arr_slug, None, "score", "pdf");
-    let head = storage::head_object(&ctx.state.s3, BUCKET, &key)
+    let head = storage::head_object(&ctx.state.s3, &ctx.state.config.s3_bucket, &key)
         .await
         .expect("the original object is untouched");
     assert_eq!(head.size, PDF.len() as u64);
