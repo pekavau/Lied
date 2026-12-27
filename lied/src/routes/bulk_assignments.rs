@@ -58,7 +58,7 @@ struct PreviewQuery {
 /// The per-piece plan.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct PreviewResponse {
+struct BulkAssignmentPreview {
     /// One entry per live piece of the collection, in running order.
     items: Vec<PlanItem>,
 }
@@ -86,7 +86,7 @@ struct PreviewResponse {
     ),
     security(("bearer" = []), ("session" = [])),
     responses(
-        (status = 200, description = "What would happen to each piece", body = PreviewResponse),
+        (status = 200, description = "What would happen to each piece", body = BulkAssignmentPreview),
         CommonErrors,
         Forbidden403,
         NotFound404,
@@ -98,7 +98,7 @@ async fn preview_bulk_assignment(
     State(state): State<AppState>,
     Path((org_id, collection_id)): Path<(Uuid, Uuid)>,
     Query(q): Query<PreviewQuery>,
-) -> Result<Json<PreviewResponse>, AppError> {
+) -> Result<Json<BulkAssignmentPreview>, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     find_collection_scoped(&state, org_id, collection_id).await?;
 
@@ -127,12 +127,12 @@ async fn preview_bulk_assignment(
         q.user_id,
     )
     .await?;
-    Ok(Json(PreviewResponse { items }))
+    Ok(Json(BulkAssignmentPreview { items }))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PairRequest {
+struct BulkAssignmentPair {
     collection_item_id: Uuid,
     voice_id: Uuid,
 }
@@ -140,7 +140,7 @@ struct PairRequest {
 /// Request body for `POST …/bulk-assignments`.
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ApplyRequest {
+struct CreateBulkAssignmentRequest {
     user_id: Uuid,
     /// The part being assigned — the same `instrumentId` / `partNumber` the
     /// preview was asked for. Every pair must still be that part, or the
@@ -152,7 +152,7 @@ struct ApplyRequest {
     part_number: Option<i16>,
     /// The `(collectionItemId, voiceId)` pairs to assign — normally the
     /// `assign` entries of a preview. At least one.
-    assignments: Vec<PairRequest>,
+    assignments: Vec<BulkAssignmentPair>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -164,7 +164,7 @@ struct HeldPair {
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ApplyResponse {
+struct BulkAssignmentResult {
     /// Assignments created, in submission order.
     created: Vec<part_assignment::PartAssignment>,
     /// Submitted pairs the player already held; left unchanged.
@@ -191,9 +191,9 @@ struct ApplyResponse {
         ("collectionId" = Uuid, Path, description = "Collection ID"),
     ),
     security(("bearer" = []), ("session" = [])),
-    request_body = ApplyRequest,
+    request_body = CreateBulkAssignmentRequest,
     responses(
-        (status = 200, description = "Assignments made", body = ApplyResponse),
+        (status = 200, description = "Assignments made", body = BulkAssignmentResult),
         CommonErrors,
         JsonBodyErrors,
         Forbidden403,
@@ -207,8 +207,8 @@ async fn apply_bulk_assignment(
     State(state): State<AppState>,
     RequestId(request_id): RequestId,
     Path((org_id, collection_id)): Path<(Uuid, Uuid)>,
-    ApiJson(body): ApiJson<ApplyRequest>,
-) -> Result<Json<ApplyResponse>, AppError> {
+    ApiJson(body): ApiJson<CreateBulkAssignmentRequest>,
+) -> Result<Json<BulkAssignmentResult>, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     find_collection_scoped(&state, org_id, collection_id).await?;
 
@@ -255,7 +255,7 @@ async fn apply_bulk_assignment(
         bulk_assign::BulkAssignError::Database(e) => AppError::Database(e),
     })?;
 
-    Ok(Json(ApplyResponse {
+    Ok(Json(BulkAssignmentResult {
         created: applied.created,
         already_held: applied
             .already_held

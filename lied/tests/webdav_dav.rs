@@ -379,10 +379,16 @@ async fn archivist_put_creates_file_row_and_webdav_get_roundtrips() {
 
     // A File row now exists at the matching (arr, voice, name, format) — the
     // WebDAV↔REST agreement.
-    let row = domain::file::find_by_location(&ctx.pool, arr, Some(voice), "part", "pdf")
-        .await
-        .expect("query")
-        .expect("a File row was created by the WebDAV PUT");
+    let row = domain::file::find_by_location(
+        &ctx.pool,
+        arr,
+        Some(voice),
+        "part",
+        domain::file::FileFormat::Pdf,
+    )
+    .await
+    .expect("query")
+    .expect("a File row was created by the WebDAV PUT");
     assert_eq!(row.mime_type, "application/pdf");
 
     // GET via WebDAV returns the same bytes.
@@ -427,10 +433,16 @@ async fn put_into_a_full_voice_is_refused_but_overwriting_succeeds() {
     .await;
     assert_eq!(status, axum::http::StatusCode::INSUFFICIENT_STORAGE);
     assert!(
-        domain::file::find_by_location(&ctx.pool, arr, Some(voice), "b", "pdf")
-            .await
-            .unwrap()
-            .is_none(),
+        domain::file::find_by_location(
+            &ctx.pool,
+            arr,
+            Some(voice),
+            "b",
+            domain::file::FileFormat::Pdf
+        )
+        .await
+        .unwrap()
+        .is_none(),
         "the refused PUT left no row"
     );
 
@@ -1484,10 +1496,16 @@ async fn a_failed_store_leaves_no_row_and_a_failed_replace_keeps_the_old_file() 
     )
     .await;
     assert!(status.is_success(), "{status}");
-    let old = domain::file::find_by_location(&ctx.pool, arr, Some(voice), "a", "pdf")
-        .await
-        .unwrap()
-        .expect("a.pdf");
+    let old = domain::file::find_by_location(
+        &ctx.pool,
+        arr,
+        Some(voice),
+        "a",
+        domain::file::FileFormat::Pdf,
+    )
+    .await
+    .unwrap()
+    .expect("a.pdf");
 
     // Storage goes away: empty the bucket and remove it.
     let key = domain::file::derived_key("acme", "bolero", Some("flute-1"), "a", "pdf");
@@ -1533,10 +1551,16 @@ async fn a_failed_store_leaves_no_row_and_a_failed_replace_keeps_the_old_file() 
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-    let live = domain::file::find_by_location(&ctx.pool, arr, Some(voice), "a", "pdf")
-        .await
-        .unwrap()
-        .expect("a.pdf is still live");
+    let live = domain::file::find_by_location(
+        &ctx.pool,
+        arr,
+        Some(voice),
+        "a",
+        domain::file::FileFormat::Pdf,
+    )
+    .await
+    .unwrap()
+    .expect("a.pdf is still live");
     assert_eq!(live.id, old.id, "the old file is the live one again");
     assert_eq!(
         file_rows_named(&ctx.pool, "a").await,
@@ -1780,10 +1804,16 @@ async fn org_tree_move_copy_and_directory_delete_are_refused() {
     let live = |name: &'static str| {
         let pool = ctx.pool.clone();
         async move {
-            domain::file::find_by_location(&pool, arr, Some(voice), name, "pdf")
-                .await
-                .unwrap()
-                .is_some()
+            domain::file::find_by_location(
+                &pool,
+                arr,
+                Some(voice),
+                name,
+                domain::file::FileFormat::Pdf,
+            )
+            .await
+            .unwrap()
+            .is_some()
         }
     };
 

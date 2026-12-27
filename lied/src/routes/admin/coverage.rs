@@ -324,7 +324,7 @@ async fn collection_coverage(
                     " "
                     a href=(format!(
                         "/admin/orgs/{org_id}/collections/{collection_id}/items/{}/assignments",
-                        item.item_id
+                        item.collection_item_id
                     )) { "Assign parts" }
                 }
             }

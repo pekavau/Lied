@@ -35,17 +35,16 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-/// The annotation vocabulary (migration 0025's CHECK). Order is display order.
-pub const TYPES: &[&str] = &["tempo", "dynamics", "articulation", "structure", "general"];
-
-pub fn is_valid_type(value: &str) -> bool {
-    TYPES.contains(&value)
-}
-
-/// "type must be one of …", built from [`TYPES`] so adding a type cannot
-/// leave error messages listing the old set.
-pub fn invalid_type_message() -> String {
-    format!("type must be one of {}", TYPES.join(", "))
+text_enum! {
+    /// `GlobalAnnotation.type`: the annotation vocabulary (migration 0025's
+    /// CHECK). Order is display order.
+    pub enum AnnotationType {
+        Tempo = "tempo",
+        Dynamics = "dynamics",
+        Articulation = "articulation",
+        Structure = "structure",
+        General = "general",
+    }
 }
 
 /// Wire representation of an annotation, with its author's display name so a
@@ -57,20 +56,18 @@ pub struct GlobalAnnotation {
     pub arrangement_id: Uuid,
     pub author_id: Uuid,
     pub author_display_name: String,
-    /// One of `tempo`, `dynamics`, `articulation`, `structure`, `general`.
     #[serde(rename = "type")]
-    pub annotation_type: String,
+    pub annotation_type: AnnotationType,
     pub content: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum GlobalAnnotationError {
     #[error("database error")]
     Database(#[from] sqlx::Error),
-    #[error("type is not one of the annotation types")]
-    InvalidType,
     #[error("content must not be empty")]
     EmptyContent,
     /// The arrangement is gone (or was soft-deleted) by the time of the write.
@@ -98,14 +95,9 @@ impl From<sqlx::Error> for WriteError {
     }
 }
 
-fn validate(
-    annotation_type: Option<&str>,
-    content: Option<&str>,
-) -> Result<(), GlobalAnnotationError> {
-    if annotation_type.is_some_and(|t| !is_valid_type(t)) {
-        return Err(GlobalAnnotationError::InvalidType);
-    }
-    if content.is_some_and(|c| c.trim().is_empty()) {
+/// Annotation text says something: refuse blank content.
+fn validate_content(content: &str) -> Result<(), GlobalAnnotationError> {
+    if content.trim().is_empty() {
         return Err(GlobalAnnotationError::EmptyContent);
     }
     Ok(())
@@ -120,10 +112,10 @@ pub async fn create(
     id: Uuid,
     arrangement_id: Uuid,
     author_id: Uuid,
-    annotation_type: &str,
+    annotation_type: AnnotationType,
     content: &str,
 ) -> Result<GlobalAnnotation, GlobalAnnotationError> {
-    validate(Some(annotation_type), Some(content))?;
+    validate_content(content)?;
     sqlx::query_as!(
         GlobalAnnotation,
         r#"
@@ -137,16 +129,17 @@ pub async fn create(
         SELECT
             g.id as "id!", g.arrangement_id as "arrangement_id!", g.author_id as "author_id!",
             u.display_name as "author_display_name!",
-            g.type as "annotation_type!", g.content as "content!",
+            g.type as "annotation_type!: AnnotationType", g.content as "content!",
             g.created_at as "created_at!: DateTime<Utc>",
-            g.updated_at as "updated_at!: DateTime<Utc>"
+            g.updated_at as "updated_at!: DateTime<Utc>",
+            g.created_by
         FROM inserted g
         JOIN "user" u ON u.id = g.author_id
         "#,
         id,
         arrangement_id,
         author_id,
-        annotation_type,
+        annotation_type.as_str(),
         content,
     )
     .fetch_optional(pool)
@@ -169,9 +162,10 @@ pub async fn find(
         SELECT
             g.id, g.arrangement_id, g.author_id,
             u.display_name as author_display_name,
-            g.type as annotation_type, g.content,
+            g.type as "annotation_type: AnnotationType", g.content,
             g.created_at as "created_at: DateTime<Utc>",
-            g.updated_at as "updated_at: DateTime<Utc>"
+            g.updated_at as "updated_at: DateTime<Utc>",
+            g.created_by
         FROM global_annotation g
         JOIN arrangement a ON a.id = g.arrangement_id AND a.deleted_at IS NULL
         JOIN "user" u ON u.id = g.author_id
@@ -261,7 +255,7 @@ pub async fn list_for_arrangement(
     offset: i64,
     sort: SortField,
     direction: crate::listing::SortDirection,
-    type_filter: Option<&str>,
+    type_filter: Option<AnnotationType>,
 ) -> Result<(Vec<GlobalAnnotation>, i64), sqlx::Error> {
     let ascending = matches!(direction, crate::listing::SortDirection::Asc);
     let rows = sqlx::query!(
@@ -269,9 +263,10 @@ pub async fn list_for_arrangement(
         SELECT
             g.id, g.arrangement_id, g.author_id,
             u.display_name as author_display_name,
-            g.type as annotation_type, g.content,
+            g.type as "annotation_type: AnnotationType", g.content,
             g.created_at as "created_at: DateTime<Utc>",
             g.updated_at as "updated_at: DateTime<Utc>",
+            g.created_by,
             count(*) OVER() as "total!"
         FROM global_annotation g
         JOIN arrangement a ON a.id = g.arrangement_id AND a.deleted_at IS NULL
@@ -292,7 +287,7 @@ pub async fn list_for_arrangement(
         limit,
         offset,
         arrangement_id,
-        type_filter,
+        type_filter.map(|t| t.as_str()),
         sort.as_key(),
         ascending,
     )
@@ -313,7 +308,7 @@ pub async fn list_for_arrangement(
                 WHERE g.arrangement_id = $1 AND ($2::text IS NULL OR g.type = $2)
                 "#,
                 arrangement_id,
-                type_filter,
+                type_filter.map(|t| t.as_str()),
             )
             .fetch_one(pool)
             .await?
@@ -330,6 +325,7 @@ pub async fn list_for_arrangement(
             content: r.content,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            created_by: r.created_by,
         })
         .collect();
     Ok((items, total))
@@ -355,9 +351,10 @@ pub async fn list_for_org(
         SELECT
             g.id, g.arrangement_id, g.author_id,
             u.display_name as author_display_name,
-            g.type as annotation_type, g.content,
+            g.type as "annotation_type: AnnotationType", g.content,
             g.created_at as "created_at: DateTime<Utc>",
             g.updated_at as "updated_at: DateTime<Utc>",
+            g.created_by,
             a.title as arrangement_title,
             count(*) OVER() as "total!"
         FROM global_annotation g
@@ -385,6 +382,7 @@ pub async fn list_for_org(
                 content: r.content,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
+                created_by: r.created_by,
             },
             arrangement_title: r.arrangement_title,
         })
@@ -400,10 +398,12 @@ pub async fn update(
     pool: &PgPool,
     id: Uuid,
     expected_version: i64,
-    annotation_type: Option<&str>,
+    annotation_type: Option<AnnotationType>,
     content: Option<&str>,
 ) -> Result<GlobalAnnotation, WriteError> {
-    validate(annotation_type, content)?;
+    if let Some(content) = content {
+        validate_content(content)?;
+    }
     let updated = sqlx::query_as!(
         GlobalAnnotation,
         r#"
@@ -422,15 +422,16 @@ pub async fn update(
         SELECT
             g.id as "id!", g.arrangement_id as "arrangement_id!", g.author_id as "author_id!",
             u.display_name as "author_display_name!",
-            g.type as "annotation_type!", g.content as "content!",
+            g.type as "annotation_type!: AnnotationType", g.content as "content!",
             g.created_at as "created_at!: DateTime<Utc>",
-            g.updated_at as "updated_at!: DateTime<Utc>"
+            g.updated_at as "updated_at!: DateTime<Utc>",
+            g.created_by
         FROM updated g
         JOIN "user" u ON u.id = g.author_id
         "#,
         id,
         expected_version,
-        annotation_type,
+        annotation_type.map(|t| t.as_str()),
         content,
     )
     .fetch_optional(pool)
@@ -465,9 +466,10 @@ pub async fn delete(
         SELECT
             g.id as "id!", g.arrangement_id as "arrangement_id!", g.author_id as "author_id!",
             u.display_name as "author_display_name!",
-            g.type as "annotation_type!", g.content as "content!",
+            g.type as "annotation_type!: AnnotationType", g.content as "content!",
             g.created_at as "created_at!: DateTime<Utc>",
-            g.updated_at as "updated_at!: DateTime<Utc>"
+            g.updated_at as "updated_at!: DateTime<Utc>",
+            g.created_by
         FROM deleted g
         JOIN "user" u ON u.id = g.author_id
         "#,
@@ -488,24 +490,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_vocabulary_matches_the_check_constraint() {
-        for t in ["tempo", "dynamics", "articulation", "structure", "general"] {
-            assert!(is_valid_type(t), "{t}");
-        }
-        assert!(!is_valid_type("Tempo"));
-        assert!(!is_valid_type(""));
-        assert!(!is_valid_type("cut"));
-    }
-
-    #[test]
-    fn the_invalid_type_message_lists_the_whole_vocabulary() {
-        let message = invalid_type_message();
-        for t in TYPES {
-            assert!(message.contains(t), "{message} is missing {t}");
-        }
-    }
-
-    #[test]
     fn every_allowlisted_sort_key_names_a_sort_field() {
         for (_, key) in SORT_ALLOWLIST {
             assert!(SortField::from_key(key).is_some(), "{key}");
@@ -513,19 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn blank_content_and_unknown_types_are_rejected() {
-        assert!(validate(Some("tempo"), Some("bar 12: poco rit.")).is_ok());
-        assert!(
-            validate(None, None).is_ok(),
-            "a partial update may change nothing"
-        );
+    fn blank_content_is_rejected() {
+        assert!(validate_content("bar 12: poco rit.").is_ok());
         assert!(matches!(
-            validate(Some("tempo"), Some("   ")),
+            validate_content("   "),
             Err(GlobalAnnotationError::EmptyContent)
-        ));
-        assert!(matches!(
-            validate(Some("cut"), Some("x")),
-            Err(GlobalAnnotationError::InvalidType)
         ));
     }
 }

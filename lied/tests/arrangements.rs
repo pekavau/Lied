@@ -766,7 +766,7 @@ async fn archivist_creates_a_tag_attaches_lists_and_detaches_it() {
     ))
     .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+    assert_eq!(response.status(), axum::http::StatusCode::NO_CONTENT);
 
     // Duplicate attach -> 409.
     let request = bearer_request(
@@ -1528,7 +1528,7 @@ async fn every_guarded_write_refuses_a_stale_version() {
         purchase_date: None,
         license_notes: None,
         copy_count_allowed: None,
-        status: "active",
+        status: lied::domain::arrangement::ArrangementStatus::Active,
         duration_seconds: None,
         difficulty: None,
         difficulty_ratings: None,
@@ -1635,7 +1635,7 @@ async fn every_guarded_write_refuses_a_stale_version() {
         org.id,
         "Spring",
         "spring",
-        "program",
+        lied::domain::collection::CollectionType::Program,
         3,
         None,
     )
@@ -1643,7 +1643,7 @@ async fn every_guarded_write_refuses_a_stale_version() {
     .unwrap();
     let coll_fields = |name| collection::CollectionFields {
         name,
-        collection_type: "program",
+        collection_type: lied::domain::collection::CollectionType::Program,
         number_width: 3,
     };
     assert!(

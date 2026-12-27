@@ -483,7 +483,7 @@ pub struct Part {
     pub organization_slug: String,
     pub collection_id: Uuid,
     pub collection_name: String,
-    pub collection_type: String,
+    pub collection_type: crate::domain::collection::CollectionType,
     pub item_id: Uuid,
     pub item_position: i32,
     pub item_label: String,

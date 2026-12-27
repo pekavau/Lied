@@ -194,7 +194,7 @@ async fn seed_arrangement(state: &AppState, org_id: Uuid, title: &str) -> Uuid {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,
@@ -441,7 +441,10 @@ async fn an_archivist_creates_edits_deletes_and_restores_a_collection() {
         .unwrap()
         .unwrap();
     assert_eq!(created.slug, "spring-concert", "slug derives from the name");
-    assert_eq!(created.collection_type, "program");
+    assert_eq!(
+        created.collection_type,
+        lied::domain::collection::CollectionType::Program
+    );
 
     // Edit: name and type are mutable, the slug is not.
     let detail_url = format!("/admin/orgs/{}/collections/{id}", fx.org_id);
@@ -468,7 +471,10 @@ async fn an_archivist_creates_edits_deletes_and_restores_a_collection() {
         .unwrap()
         .unwrap();
     assert_eq!(updated.name, "Spring Gala");
-    assert_eq!(updated.collection_type, "standing");
+    assert_eq!(
+        updated.collection_type,
+        lied::domain::collection::CollectionType::Standing
+    );
     assert_eq!(updated.slug, "spring-concert", "the slug is immutable");
     assert_eq!(audit_count(&ctx.pool, "collection.update").await, 1);
 
@@ -673,7 +679,7 @@ async fn a_collection_id_from_another_org_is_not_found() {
         other_org,
         "Their Concert",
         "their-concert",
-        "program",
+        lied::domain::collection::CollectionType::Program,
         3,
         None,
     )

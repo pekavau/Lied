@@ -160,7 +160,7 @@ struct MintTokenRequest {
 /// Bearer JWT returned by `POST /v1/tokens`.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct MintTokenResponse {
+struct Token {
     token: String,
     expires_at: chrono::DateTime<chrono::Utc>,
 }
@@ -184,7 +184,7 @@ struct MintTokenResponse {
     security((), ("session" = [])),
     request_body = MintTokenRequest,
     responses(
-        (status = 200, description = "Bearer JWT minted", body = MintTokenResponse),
+        (status = 200, description = "Bearer JWT minted", body = Token),
         (status = 403, description = "Session cookie presented without a matching `HX-CSRF` header, \
                                       or `org` names an organization the caller is not a member of",
          body = crate::routes::openapi::ProblemDetails, content_type = "application/problem+json"),
@@ -206,7 +206,7 @@ async fn mint_token(
     _csrf: SessionCsrf,
     RequestId(request_id): RequestId,
     ApiJson(body): ApiJson<MintTokenRequest>,
-) -> Result<Json<MintTokenResponse>, AppError> {
+) -> Result<Json<Token>, AppError> {
     let request_id = Some(request_id);
 
     let authenticated_user_id = match crate::auth::session::current_user_id(&session)
@@ -291,7 +291,7 @@ async fn mint_token(
     )
     .await;
 
-    Ok(Json(MintTokenResponse {
+    Ok(Json(Token {
         token,
         expires_at: chrono::DateTime::from_timestamp(claims.exp, 0)
             .unwrap_or_else(chrono::Utc::now),
@@ -313,9 +313,9 @@ struct CreateAppPasswordRequest {
 /// shown exactly once.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct CreateAppPasswordResponse {
+struct CreatedAppPassword {
     #[serde(flatten)]
-    summary: app_password::AppPasswordSummary,
+    summary: app_password::AppPassword,
     /// Plaintext token shown exactly once at creation.
     ///
     /// Format: `lied_<base64url(32 bytes)>`. Store it now — it cannot be
@@ -337,7 +337,7 @@ struct CreateAppPasswordResponse {
     request_body = CreateAppPasswordRequest,
     responses(
         (status = 201, description = "App password created; token shown once",
-            body = CreateAppPasswordResponse),
+            body = CreatedAppPassword),
         CommonErrors,
         JsonBodyErrors,
         Validation400,
@@ -349,7 +349,7 @@ async fn create_app_password(
     State(state): State<AppState>,
     RequestId(request_id): RequestId,
     ApiJson(body): ApiJson<CreateAppPasswordRequest>,
-) -> Result<(StatusCode, Json<CreateAppPasswordResponse>), AppError> {
+) -> Result<(StatusCode, Json<CreatedAppPassword>), AppError> {
     let (summary, token) = app_password::issue(&state.db, auth.user.id, &body.name)
         .await
         .map_err(|err| match err {
@@ -383,7 +383,7 @@ async fn create_app_password(
 
     Ok((
         StatusCode::CREATED,
-        Json(CreateAppPasswordResponse { summary, token }),
+        Json(CreatedAppPassword { summary, token }),
     ))
 }
 
@@ -396,14 +396,14 @@ async fn create_app_password(
     security(("bearer" = []), ("session" = [])),
     responses(
         (status = 200, description = "App password list",
-            body = Vec<app_password::AppPasswordSummary>),
+            body = Vec<app_password::AppPassword>),
         CommonErrors,
     )
 )]
 async fn list_app_passwords(
     auth: BearerOrSession,
     State(state): State<AppState>,
-) -> Result<Json<Vec<app_password::AppPasswordSummary>>, AppError> {
+) -> Result<Json<Vec<app_password::AppPassword>>, AppError> {
     let items = app_password::list_for_user(&state.db, auth.user.id).await?;
     Ok(Json(items))
 }

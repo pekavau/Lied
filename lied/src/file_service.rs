@@ -238,7 +238,7 @@ pub async fn store_replacement(
             format: old_format,
             mime_type: &old.mime_type,
             derived_from_file_id: old.derived_from_file_id,
-            conversion_quality: old.conversion_quality.as_deref(),
+            conversion_quality: old.conversion_quality,
             created_by,
         },
     )

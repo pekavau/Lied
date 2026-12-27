@@ -822,7 +822,7 @@ use lied::domain::{collection, collection_item};
 
 /// A collection of `kind` with `width`-digit numbers, created through the
 /// domain.
-async fn numbered(ctx: &Ctx, kind: &str, width: i16) -> Uuid {
+async fn numbered(ctx: &Ctx, kind: collection::CollectionType, width: i16) -> Uuid {
     let id = Uuid::now_v7();
     let name = format!("{kind}-{id}");
     collection::create(
@@ -909,7 +909,7 @@ fn owned(labels: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn a_standing_collection_keeps_its_gaps_and_takes_allowed_labels_only() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
 
     let mut ids = Vec::new();
     for title in ["a", "b", "c"] {
@@ -989,7 +989,7 @@ async fn a_standing_collection_keeps_its_gaps_and_takes_allowed_labels_only() {
 #[tokio::test]
 async fn a_program_renumbers_freely() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let concert = numbered(&ctx, "program", 3).await;
+    let concert = numbered(&ctx, collection::CollectionType::Program, 3).await;
     let a = add(&ctx, concert, "a", Placement::default()).await.unwrap();
     let b = add(&ctx, concert, "b", Placement::default()).await.unwrap();
     // Insert at the front: the rest move down, and labels are positions.
@@ -1050,7 +1050,7 @@ async fn a_program_renumbers_freely() {
 #[tokio::test]
 async fn a_standing_piece_moves_to_a_free_label_or_swaps() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     let one = add(&ctx, book, "a", Placement::default()).await.unwrap();
     let two = add(&ctx, book, "b", Placement::default()).await.unwrap();
     let three = add(&ctx, book, "c", Placement::default()).await.unwrap();
@@ -1106,7 +1106,7 @@ async fn a_standing_piece_moves_to_a_free_label_or_swaps() {
 #[tokio::test]
 async fn a_standing_piece_is_restored_under_its_old_label_or_a_chosen_one() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     add(&ctx, book, "a", Placement::default()).await.unwrap();
     let two = add(&ctx, book, "b", Placement::default()).await.unwrap();
     let three = add(&ctx, book, "c", Placement::default()).await.unwrap();
@@ -1143,7 +1143,7 @@ async fn a_standing_piece_is_restored_under_its_old_label_or_a_chosen_one() {
 #[tokio::test]
 async fn renumber_closes_the_gaps_only_for_the_previewed_state() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     let mut ids = Vec::new();
     for title in ["a", "b", "c", "d"] {
         ids.push(
@@ -1195,7 +1195,7 @@ async fn renumber_closes_the_gaps_only_for_the_previewed_state() {
     assert_eq!(labels(&ctx, book).await, owned(&["1", "2", "3", "4", "5"]));
 
     // Programs are always dense: nothing to renumber.
-    let concert = numbered(&ctx, "program", 3).await;
+    let concert = numbered(&ctx, collection::CollectionType::Program, 3).await;
     assert!(matches!(
         collection_item::renumber_preview(&ctx.pool, concert).await,
         Err(CollectionItemError::NotStanding)
@@ -1205,7 +1205,7 @@ async fn renumber_closes_the_gaps_only_for_the_previewed_state() {
 #[tokio::test]
 async fn type_and_width_changes_keep_the_numbers_consistent() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 4).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 4).await;
     let mut ids = Vec::new();
     for title in ["a", "b", "c"] {
         ids.push(
@@ -1227,24 +1227,39 @@ async fn type_and_width_changes_keep_the_numbers_consistent() {
         number_width,
     };
     // Narrowing is fine while every label fits.
-    let narrowed = collection::update(&ctx.pool, book, None, fields("standing", 3))
-        .await
-        .unwrap()
-        .unwrap();
+    let narrowed = collection::update(
+        &ctx.pool,
+        book,
+        None,
+        fields(collection::CollectionType::Standing, 3),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(narrowed.number_width, 3);
 
     // Standing → program closes the gaps; program → standing keeps them.
-    collection::update(&ctx.pool, book, None, fields("program", 3))
-        .await
-        .unwrap();
+    collection::update(
+        &ctx.pool,
+        book,
+        None,
+        fields(collection::CollectionType::Program, 3),
+    )
+    .await
+    .unwrap();
     assert_eq!(labels(&ctx, book).await, owned(&["1", "2", "3"]));
-    collection::update(&ctx.pool, book, None, fields("standing", 3))
-        .await
-        .unwrap();
+    collection::update(
+        &ctx.pool,
+        book,
+        None,
+        fields(collection::CollectionType::Standing, 3),
+    )
+    .await
+    .unwrap();
     assert_eq!(labels(&ctx, book).await, owned(&["1", "2", "3"]));
 
     // A four-digit label blocks narrowing to three digits.
-    let wide = numbered(&ctx, "standing", 4).await;
+    let wide = numbered(&ctx, collection::CollectionType::Standing, 4).await;
     let big = create_arrangement(&ctx.pool, ctx.org, "big").await;
     sqlx::query(
         "INSERT INTO collection_item (id, collection_id, arrangement_id, position, label) \
@@ -1257,7 +1272,13 @@ async fn type_and_width_changes_keep_the_numbers_consistent() {
     .await
     .unwrap();
     assert!(matches!(
-        collection::update(&ctx.pool, wide, None, fields("standing", 3)).await,
+        collection::update(
+            &ctx.pool,
+            wide,
+            None,
+            fields(collection::CollectionType::Standing, 3)
+        )
+        .await,
         Err(collection::CollectionError::LabelsTooWide {
             highest: 1000,
             width: 3
@@ -1399,7 +1420,7 @@ async fn the_wire_carries_positions_labels_and_the_number_width() {
             "POST",
             &format!("{items_url}/{one}/swap"),
             &tok,
-            Some(serde_json::json!({ "withItemId": three })),
+            Some(serde_json::json!({ "withCollectionItemId": three })),
         ),
     )
     .await;
@@ -1420,9 +1441,17 @@ async fn the_wire_carries_positions_labels_and_the_number_width() {
 
     // Renumber: preview, then apply with the token; a stale token is a 409.
     let renumber_url = format!("{book_url}/renumber");
-    let (status, preview) = send(&ctx.app, req("GET", &renumber_url, &tok, None)).await;
+    let (status, preview) = send(
+        &ctx.app,
+        req("GET", &format!("{renumber_url}/preview"), &tok, None),
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(preview["changes"].as_array().unwrap().len(), 3);
+    assert!(preview["changes"][0]["collectionItemId"].is_string());
+    // The preview has its own path; the action's path is POST only.
+    let (status, _) = send(&ctx.app, req("GET", &renumber_url, &tok, None)).await;
+    assert_eq!(status, axum::http::StatusCode::METHOD_NOT_ALLOWED);
     let apply = |token: serde_json::Value| {
         req(
             "POST",
@@ -1494,7 +1523,7 @@ async fn starts(ctx: &Ctx, coll: Uuid) -> Vec<(String, i32)> {
 /// A standing folder: marches 1–3, then a "Polkas" section from 61 holding
 /// 61 and 63 (62 a gap).
 async fn folder(ctx: &Ctx) -> Uuid {
-    let book = numbered(ctx, "standing", 3).await;
+    let book = numbered(ctx, collection::CollectionType::Standing, 3).await;
     for title in ["m1", "m2", "m3"] {
         add(ctx, book, title, Placement::default()).await.unwrap();
     }
@@ -1565,7 +1594,7 @@ async fn a_new_section_past_the_end_allows_its_numbers_and_no_others() {
 #[tokio::test]
 async fn a_section_divides_an_existing_folder_without_renumbering() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     for title in ["a", "b", "c", "d"] {
         add(&ctx, book, title, Placement::default()).await.unwrap();
     }
@@ -1614,7 +1643,7 @@ async fn a_section_divides_an_existing_folder_without_renumbering() {
 #[tokio::test]
 async fn a_full_section_takes_gaps_and_letters_only() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     add_section(&ctx, book, "Märsche", 1).await.unwrap();
     add_section(&ctx, book, "Polkas", 3).await.unwrap();
     add(&ctx, book, "m1", at("1")).await.unwrap();
@@ -1723,7 +1752,7 @@ async fn renumber_moves_the_section_starts_and_keeps_empty_sections_in_order() {
 #[tokio::test]
 async fn sections_belong_to_standing_collections_only() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
-    let concert = numbered(&ctx, "program", 3).await;
+    let concert = numbered(&ctx, collection::CollectionType::Program, 3).await;
     assert!(matches!(
         add_section(&ctx, concert, "Part 1", 1).await,
         Err(SectionError::NotStanding)
@@ -1735,34 +1764,53 @@ async fn sections_belong_to_standing_collections_only() {
 
     // A standing collection with sections cannot become a program, and its
     // width cannot narrow below a section's start.
-    let book = numbered(&ctx, "standing", 4).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 4).await;
     let big = add_section(&ctx, book, "Anhang", 1500).await.unwrap();
-    let fields = |collection_type: &'static str, number_width: i16| collection::CollectionFields {
-        name: "Book",
-        collection_type,
-        number_width,
+    let fields = |collection_type: collection::CollectionType, number_width: i16| {
+        collection::CollectionFields {
+            name: "Book",
+            collection_type,
+            number_width,
+        }
     };
     assert!(matches!(
-        collection::update(&ctx.pool, book, None, fields("standing", 3)).await,
+        collection::update(
+            &ctx.pool,
+            book,
+            None,
+            fields(collection::CollectionType::Standing, 3)
+        )
+        .await,
         Err(collection::CollectionError::SectionsTooWide {
             start: 1500,
             width: 3
         })
     ));
     assert!(matches!(
-        collection::update(&ctx.pool, book, None, fields("program", 4)).await,
+        collection::update(
+            &ctx.pool,
+            book,
+            None,
+            fields(collection::CollectionType::Program, 4)
+        )
+        .await,
         Err(collection::CollectionError::HasSections)
     ));
     collection_section::delete(&ctx.pool, book, big.id, None)
         .await
         .unwrap();
-    collection::update(&ctx.pool, book, None, fields("program", 3))
-        .await
-        .unwrap()
-        .unwrap();
+    collection::update(
+        &ctx.pool,
+        book,
+        None,
+        fields(collection::CollectionType::Program, 3),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     // A start must fit the width and be free.
-    let book = numbered(&ctx, "standing", 3).await;
+    let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
     add_section(&ctx, book, "Polkas", 61).await.unwrap();
     assert!(matches!(
         add_section(&ctx, book, "Again", 61).await,
@@ -1784,7 +1832,7 @@ async fn sections_belong_to_standing_collections_only() {
 async fn concurrent_sections_at_one_start_let_exactly_one_through() {
     let (ctx, _tok) = setup(membership::Role::Archivist).await;
     for _ in 0..5 {
-        let book = numbered(&ctx, "standing", 3).await;
+        let book = numbered(&ctx, collection::CollectionType::Standing, 3).await;
         let (a, b) = tokio::join!(
             add_section(&ctx, book, "A", 10),
             add_section(&ctx, book, "B", 10)
@@ -2001,7 +2049,7 @@ async fn sections_on_the_wire_follow_the_conventions() {
     // The renumber preview shows the section's new start.
     let (_, preview) = send(
         &ctx.app,
-        req("GET", &format!("{book_url}/renumber"), &tok, None),
+        req("GET", &format!("{book_url}/renumber/preview"), &tok, None),
     )
     .await;
     assert_eq!(

@@ -21,6 +21,26 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+text_enum! {
+    /// `File.format`: the coarse routing key, derived from the MIME type.
+    pub enum FileFormat {
+        LilyPond = "lilypond",
+        MusicXml = "musicxml",
+        Pdf = "pdf",
+        Image = "image",
+    }
+}
+
+text_enum! {
+    /// `File.conversion_quality`: how a derived file came about; none for an
+    /// uploaded source.
+    pub enum ConversionQuality {
+        Clean = "clean",
+        Omr = "omr",
+        Manual = "manual",
+    }
+}
+
 /// Wire representation of a `file` row. `camelCase` per docs/design.md's JSON
 /// convention. The MinIO key is derived, not a column — see [`derived_key`].
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -32,11 +52,10 @@ pub struct File {
     pub voice_id: Option<Uuid>,
     /// Filename without extension.
     pub name: String,
-    /// Coarse routing key: `lilypond` | `musicxml` | `pdf` | `image`.
-    pub format: String,
+    pub format: FileFormat,
     pub mime_type: String,
     pub derived_from_file_id: Option<Uuid>,
-    pub conversion_quality: Option<String>,
+    pub conversion_quality: Option<ConversionQuality>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
@@ -70,22 +89,22 @@ pub enum FileError {
 /// extension used in the derived MinIO key (docs/design.md: `format` is derived
 /// from `mime_type` via a lookup table; the invariant is they must agree).
 /// Returns `None` for an unrecognized type so the caller can 415/400.
-pub fn format_and_ext_for_mime(mime: &str) -> Option<(&'static str, &'static str)> {
+pub fn format_and_ext_for_mime(mime: &str) -> Option<(FileFormat, &'static str)> {
     // Normalize: drop any `; charset=…` parameter and lowercase.
     let base = mime.split(';').next().unwrap_or(mime).trim();
     let base = base.to_ascii_lowercase();
     let pair = match base.as_str() {
-        "application/x-lilypond" | "text/x-lilypond" => ("lilypond", "ly"),
+        "application/x-lilypond" | "text/x-lilypond" => (FileFormat::LilyPond, "ly"),
         "application/vnd.recordare.musicxml+xml" | "application/vnd.recordare.musicxml" => {
-            ("musicxml", "musicxml")
+            (FileFormat::MusicXml, "musicxml")
         }
-        "application/pdf" => ("pdf", "pdf"),
-        "image/png" => ("image", "png"),
-        "image/jpeg" => ("image", "jpg"),
-        "image/tiff" => ("image", "tif"),
-        "image/gif" => ("image", "gif"),
-        "image/webp" => ("image", "webp"),
-        "image/bmp" => ("image", "bmp"),
+        "application/pdf" => (FileFormat::Pdf, "pdf"),
+        "image/png" => (FileFormat::Image, "png"),
+        "image/jpeg" => (FileFormat::Image, "jpg"),
+        "image/tiff" => (FileFormat::Image, "tif"),
+        "image/gif" => (FileFormat::Image, "gif"),
+        "image/webp" => (FileFormat::Image, "webp"),
+        "image/bmp" => (FileFormat::Image, "bmp"),
         _ => return None,
     };
     Some(pair)
@@ -229,10 +248,10 @@ pub struct NewFile<'a> {
     pub arrangement_id: Uuid,
     pub voice_id: Option<Uuid>,
     pub name: &'a str,
-    pub format: &'a str,
+    pub format: FileFormat,
     pub mime_type: &'a str,
     pub derived_from_file_id: Option<Uuid>,
-    pub conversion_quality: Option<&'a str>,
+    pub conversion_quality: Option<ConversionQuality>,
     pub created_by: Option<Uuid>,
 }
 
@@ -354,8 +373,8 @@ pub async fn create(
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING
-            id, arrangement_id, voice_id, name, format, mime_type,
-            derived_from_file_id, conversion_quality,
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by,
@@ -365,10 +384,10 @@ pub async fn create(
         new.arrangement_id,
         new.voice_id,
         new.name,
-        new.format,
+        new.format.as_str(),
         new.mime_type,
         new.derived_from_file_id,
-        new.conversion_quality,
+        new.conversion_quality.map(|q| q.as_str()),
         new.created_by,
     )
     .fetch_one(&mut *tx)
@@ -387,14 +406,14 @@ pub async fn find_by_location(
     arrangement_id: Uuid,
     voice_id: Option<Uuid>,
     name: &str,
-    format: &str,
+    format: FileFormat,
 ) -> Result<Option<File>, sqlx::Error> {
     sqlx::query_as!(
         File,
         r#"
         SELECT
-            id, arrangement_id, voice_id, name, format, mime_type,
-            derived_from_file_id, conversion_quality,
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by,
@@ -408,7 +427,7 @@ pub async fn find_by_location(
         arrangement_id,
         voice_id,
         name,
-        format,
+        format.as_str(),
     )
     .fetch_optional(pool)
     .await
@@ -420,8 +439,8 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<File>, sqlx::E
         File,
         r#"
         SELECT
-            id, arrangement_id, voice_id, name, format, mime_type,
-            derived_from_file_id, conversion_quality,
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by,
@@ -444,8 +463,8 @@ pub async fn find_by_id_including_deleted(
         File,
         r#"
         SELECT
-            id, arrangement_id, voice_id, name, format, mime_type,
-            derived_from_file_id, conversion_quality,
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by,
@@ -469,11 +488,8 @@ pub const SORT_ALLOWLIST: &[(&str, &str)] = &[("createdAt", "f.created_at"), ("n
 pub const DEFAULT_SORT: (&str, crate::listing::SortDirection) =
     ("f.created_at", crate::listing::SortDirection::Desc);
 
-/// Filter allowlist: `format` is one of [`FORMATS`].
+/// Filter allowlist: `format` is a [`FileFormat`].
 pub const FILTER_ALLOWLIST: &[&str] = &["format"];
-
-/// The values of `file.format` (its CHECK constraint, `0011_file.sql`).
-pub const FORMATS: &[&str] = &["lilypond", "musicxml", "pdf", "image"];
 
 /// [`list_sorted`] newest first, unfiltered.
 pub async fn list(
@@ -514,7 +530,7 @@ pub async fn list_sorted(
     offset: i64,
     sort_column: &str,
     sort_direction: crate::listing::SortDirection,
-    format: Option<&str>,
+    format: Option<FileFormat>,
 ) -> Result<(Vec<File>, i64), sqlx::Error> {
     use sqlx::Row as _;
     let direction = sort_direction.as_sql();
@@ -542,7 +558,7 @@ pub async fn list_sorted(
     let rows = sqlx::query(&query)
         .bind(arrangement_id)
         .bind(voice_id)
-        .bind(format)
+        .bind(format.map(|f| f.as_str()))
         .bind(limit)
         .bind(offset)
         .fetch_all(pool)
@@ -559,7 +575,7 @@ pub async fn list_sorted(
             sqlx::query_scalar::<_, i64>(&count)
                 .bind(arrangement_id)
                 .bind(voice_id)
-                .bind(format)
+                .bind(format.map(|f| f.as_str()))
                 .fetch_one(pool)
                 .await?
         }
@@ -608,8 +624,8 @@ pub async fn list_deleted(
         File,
         r#"
         SELECT
-            f.id, f.arrangement_id, f.voice_id, f.name, f.format, f.mime_type,
-            f.derived_from_file_id, f.conversion_quality,
+            f.id, f.arrangement_id, f.voice_id, f.name, f.format as "format: FileFormat", f.mime_type,
+            f.derived_from_file_id, f.conversion_quality as "conversion_quality: ConversionQuality",
             f.created_at as "created_at: DateTime<Utc>",
             f.updated_at as "updated_at: DateTime<Utc>",
             f.created_by,
@@ -688,8 +704,8 @@ pub async fn replace(
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING
-            id, arrangement_id, voice_id, name, format, mime_type,
-            derived_from_file_id, conversion_quality,
+            id, arrangement_id, voice_id, name, format as "format: FileFormat", mime_type,
+            derived_from_file_id, conversion_quality as "conversion_quality: ConversionQuality",
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by,
@@ -699,10 +715,10 @@ pub async fn replace(
         new.arrangement_id,
         new.voice_id,
         new.name,
-        new.format,
+        new.format.as_str(),
         new.mime_type,
         new.derived_from_file_id,
-        new.conversion_quality,
+        new.conversion_quality.map(|q| q.as_str()),
         new.created_by,
     )
     .fetch_one(&mut *tx)
@@ -859,25 +875,28 @@ mod tests {
     fn mime_lookup_covers_the_four_formats() {
         assert_eq!(
             format_and_ext_for_mime("application/pdf"),
-            Some(("pdf", "pdf"))
+            Some((FileFormat::Pdf, "pdf"))
         );
         assert_eq!(
             format_and_ext_for_mime("application/vnd.recordare.musicxml+xml"),
-            Some(("musicxml", "musicxml"))
+            Some((FileFormat::MusicXml, "musicxml"))
         );
         assert_eq!(
             format_and_ext_for_mime("application/x-lilypond"),
-            Some(("lilypond", "ly"))
+            Some((FileFormat::LilyPond, "ly"))
         );
-        assert_eq!(format_and_ext_for_mime("image/png"), Some(("image", "png")));
+        assert_eq!(
+            format_and_ext_for_mime("image/png"),
+            Some((FileFormat::Image, "png"))
+        );
         assert_eq!(
             format_and_ext_for_mime("image/jpeg"),
-            Some(("image", "jpg"))
+            Some((FileFormat::Image, "jpg"))
         );
         // charset parameter tolerated, case-insensitive.
         assert_eq!(
             format_and_ext_for_mime("APPLICATION/PDF; charset=binary"),
-            Some(("pdf", "pdf"))
+            Some((FileFormat::Pdf, "pdf"))
         );
         assert_eq!(format_and_ext_for_mime("application/zip"), None);
     }

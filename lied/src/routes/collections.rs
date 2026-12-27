@@ -22,6 +22,7 @@ use crate::auth::authz::{
 };
 use crate::auth::extractors::BearerOrSession;
 use crate::domain::audit_log::{audit, AuditContext};
+use crate::domain::collection::CollectionType;
 use crate::domain::{collection, collection_item, coverage};
 use crate::error::AppError;
 use crate::listing::{self};
@@ -48,7 +49,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(undelete_collection))
         .routes(routes!(reorder_items))
-        .routes(routes!(preview_renumber, renumber_collection))
+        .routes(routes!(renumber_collection))
+        .routes(routes!(preview_renumber))
         .routes(routes!(list_items, add_item))
         .routes(routes!(get_item, update_item, delete_item))
         .routes(routes!(undelete_item))
@@ -111,7 +113,7 @@ pub(crate) fn item_error_to_app_error(err: collection_item::CollectionItemError)
             ..
         } => AppError::Conflict(err.to_string()),
         err @ E::LabelRefused { .. } => AppError::field("label", &err.to_string()),
-        err @ E::SameItem => AppError::field("withItemId", &err.to_string()),
+        err @ E::SameItem => AppError::field("withCollectionItemId", &err.to_string()),
         err @ (E::LabelNeeded { .. }
         | E::CollectionFull
         | E::NotStanding
@@ -181,7 +183,7 @@ struct CreateCollectionRequest {
     /// `program` (a concert: numbers are positions) or `standing` (a
     /// Marschbuch: numbers are labels that keep their gaps).
     #[serde(rename = "type")]
-    collection_type: String,
+    collection_type: CollectionType,
     /// Digits in the WebDAV folder names, and so the highest label: `3`
     /// (up to 999, the default) or `4` (up to 9999, for a large book).
     #[serde(default)]
@@ -197,7 +199,7 @@ struct UpdateCollectionRequest {
     /// `program` or `standing`. Program → standing keeps the numbers as
     /// labels; standing → program closes the gaps.
     #[serde(rename = "type")]
-    collection_type: Option<String>,
+    collection_type: Option<CollectionType>,
     /// `3` or `4`. Widening renames every WebDAV folder; narrowing is a 409
     /// while a label would not fit.
     number_width: Option<i16>,
@@ -312,12 +314,6 @@ async fn create_collection(
     if body.name.trim().is_empty() {
         return Err(AppError::field("name", "name must not be empty"));
     }
-    if !collection::is_valid_type(&body.collection_type) {
-        return Err(AppError::field(
-            "type",
-            "type must be `program` or `standing`",
-        ));
-    }
     validate_number_width(body.number_width)?;
 
     let id = Uuid::now_v7();
@@ -328,7 +324,7 @@ async fn create_collection(
         org_id,
         &body.name,
         &slug,
-        &body.collection_type,
+        body.collection_type,
         body.number_width.unwrap_or(3),
         Some(auth.user.id),
     )
@@ -438,21 +434,9 @@ async fn update_collection(
     listing::require_if_match(&headers, current.updated_at)?;
 
     reject_blank("name", body.name.as_deref())?;
-    if body
-        .collection_type
-        .as_deref()
-        .is_some_and(|t| !collection::is_valid_type(t))
-    {
-        return Err(AppError::field(
-            "type",
-            "type must be `program` or `standing`",
-        ));
-    }
     validate_number_width(body.number_width)?;
     let name = body.name.unwrap_or_else(|| current.name.clone());
-    let collection_type = body
-        .collection_type
-        .unwrap_or_else(|| current.collection_type.clone());
+    let collection_type = body.collection_type.unwrap_or(current.collection_type);
     let number_width = body.number_width.unwrap_or(current.number_width);
     if name == current.name
         && collection_type == current.collection_type
@@ -468,7 +452,7 @@ async fn update_collection(
         Some(listing::version_of(current.updated_at)),
         collection::CollectionFields {
             name: &name,
-            collection_type: &collection_type,
+            collection_type,
             number_width,
         },
     )
@@ -619,7 +603,7 @@ async fn undelete_collection(
 /// Request body for reordering a collection's items.
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReorderRequest {
+struct ReorderCollectionRequest {
     /// The item IDs in their new order; reassigned positions `1..=n`.
     ordered_ids: Vec<Uuid>,
 }
@@ -638,7 +622,7 @@ struct ReorderRequest {
         ("collectionId" = Uuid, Path, description = "Collection ID"),
     ),
     security(("bearer" = []), ("session" = [])),
-    request_body = ReorderRequest,
+    request_body = ReorderCollectionRequest,
     responses(
         (status = 204, description = "Items reordered"),
         CommonErrors,
@@ -654,7 +638,7 @@ async fn reorder_items(
     State(state): State<AppState>,
     RequestId(request_id): RequestId,
     Path((org_id, id)): Path<(Uuid, Uuid)>,
-    ApiJson(body): ApiJson<ReorderRequest>,
+    ApiJson(body): ApiJson<ReorderCollectionRequest>,
 ) -> Result<StatusCode, AppError> {
     require_collection_editor_v1(&state, &auth, org_id).await?;
     find_collection_scoped(&state, org_id, id).await?;
@@ -1106,7 +1090,7 @@ async fn undelete_item(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SwapItemRequest {
     /// The other piece, in the same collection.
-    with_item_id: Uuid,
+    with_collection_item_id: Uuid,
 }
 
 /// Swap two pieces (owner/archivist/conductor): their positions in a
@@ -1142,9 +1126,14 @@ async fn swap_item(
     require_collection_editor_v1(&state, &auth, org_id).await?;
     find_collection_scoped(&state, org_id, collection_id).await?;
 
-    if !collection_item::swap(&state.db, collection_id, item_id, body.with_item_id)
-        .await
-        .map_err(item_error_to_app_error)?
+    if !collection_item::swap(
+        &state.db,
+        collection_id,
+        item_id,
+        body.with_collection_item_id,
+    )
+    .await
+    .map_err(item_error_to_app_error)?
     {
         return Err(AppError::NotFound);
     }
@@ -1159,7 +1148,7 @@ async fn swap_item(
         "collection_item.swap",
         "collection_item",
         Some(item_id),
-        serde_json::json!({ "collectionId": collection_id, "withItemId": body.with_item_id }),
+        serde_json::json!({ "collectionId": collection_id, "withCollectionItemId": body.with_collection_item_id }),
     )
     .await;
 
@@ -1175,7 +1164,7 @@ async fn swap_item(
 /// A program is always numbered 1..n, so it answers 409.
 #[utoipa::path(
     get,
-    path = "/orgs/{orgId}/collections/{collectionId}/renumber",
+    path = "/orgs/{orgId}/collections/{collectionId}/renumber/preview",
     tag = "collections",
     summary = "Preview a renumber",
     params(
@@ -1210,7 +1199,7 @@ async fn preview_renumber(
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RenumberCollectionRequest {
-    /// `previewToken` from `GET …/renumber`.
+    /// `previewToken` from `GET …/renumber/preview`.
     preview_token: String,
 }
 

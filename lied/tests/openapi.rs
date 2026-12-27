@@ -142,6 +142,7 @@ const EXPECTED_PATHS: &[&str] = &[
     "/v1/orgs/{orgId}/collections/{collectionId}/undelete",
     "/v1/orgs/{orgId}/collections/{collectionId}/reorder",
     "/v1/orgs/{orgId}/collections/{collectionId}/renumber",
+    "/v1/orgs/{orgId}/collections/{collectionId}/renumber/preview",
     "/v1/orgs/{orgId}/collections/{collectionId}/label-choices",
     // Collection sections (issue #103)
     "/v1/orgs/{orgId}/collections/{collectionId}/sections",
@@ -1021,20 +1022,25 @@ fn path_parameters_are_named_after_their_collection() {
     );
 }
 
-/// Issue #74: request schemas say what they do and to which resource. A
-/// PATCH body is `Update<Resource>Request` and a create (POST answering 201)
-/// is `Create<Resource>Request`, `<Resource>` being the singular of the last
-/// collection segment — so a generated client never meets a bare
-/// `CreateRequest`. Bodies of other actions (reorder, apply, mint) keep
-/// their verb names. Every request body is a named schema.
+/// Issues #74 and #127: request schemas say what they do and to which
+/// resource, `<Verb><Resource>Request`, so a generated client never meets a
+/// bare `ApplyRequest`. `<Resource>` is the singular of a collection segment:
+///
+/// - a PATCH body is `Update<Resource>Request`;
+/// - a POST to a collection is `Create<Resource>Request`;
+/// - a POST to an action on an entity (`…/items/{itemId}/swap`) is the action
+///   on that entity, `SwapItemRequest`.
+///
+/// Every request body is a named schema.
 #[test]
 fn request_schemas_are_named_after_their_resource() {
-    /// Creates not named after the last segment, with the reason.
+    /// Bodies named otherwise, with the reason.
     const EXCEPTIONS: &[(&str, &str)] = &[
         (
             "AttachTagRequest",
             "links an existing tag; it creates no tag",
         ),
+        ("MintTokenRequest", "a token is issued, not stored"),
         ("UploadForm", "multipart marker schema for file uploads"),
     ];
     let json = build_openapi_json();
@@ -1050,37 +1056,37 @@ fn request_schemas_are_named_after_their_resource() {
             };
             // An optional body (`Option<T>`) is `oneOf: [null, $ref]`; it
             // still names its schema.
-            let named = media["schema"]["$ref"].as_str().or_else(|| {
-                let variants = media["schema"]["oneOf"].as_array()?;
-                let mut refs = variants.iter().filter_map(|v| v["$ref"].as_str());
-                let reference = refs.next()?;
-                let rest_null = variants
-                    .iter()
-                    .all(|v| v.get("$ref").is_some() || v["type"] == "null");
-                (refs.next().is_none() && rest_null).then_some(reference)
-            });
-            let Some(reference) = named else {
+            let Some(name) = schema_name(&media["schema"]) else {
                 violations.push(format!(
                     "{} {path}: the request body is an inline schema; give it a named type",
                     method.to_uppercase()
                 ));
                 continue;
             };
-            let name = reference.rsplit('/').next().unwrap_or_default();
             if EXCEPTIONS.iter().any(|(n, _)| *n == name) {
                 used_exceptions.insert(name.to_string());
                 continue;
             }
-            let last = path
-                .rsplit('/')
-                .find(|s| !s.starts_with('{'))
-                .unwrap_or_default();
-            let expected = match method.as_str() {
-                "patch" => format!("Update{}Request", resource_of(last)),
-                "post" if op["responses"].get("201").is_some() => {
-                    format!("Create{}Request", resource_of(last))
+            let segments: Vec<&str> = path.split('/').collect();
+            let expected = match (method.as_str(), segments.as_slice()) {
+                ("patch", [.., collection, _id]) => {
+                    format!("Update{}Request", resource_of(collection))
                 }
-                _ => continue,
+                ("post", [.., collection, id, action])
+                    if id.starts_with('{') && !action.ends_with('s') =>
+                {
+                    format!("{}{}Request", resource_of(action), resource_of(collection))
+                }
+                ("post", [.., collection]) => {
+                    format!("Create{}Request", resource_of(collection))
+                }
+                _ => {
+                    violations.push(format!(
+                        "{} {path}: no naming rule covers this body",
+                        method.to_uppercase()
+                    ));
+                    continue;
+                }
             };
             if name != expected {
                 violations.push(format!(
@@ -1102,6 +1108,121 @@ fn request_schemas_are_named_after_their_resource() {
         "Request schema names:\n{}",
         violations.join("\n")
     );
+}
+
+/// The component a schema refers to: a `$ref`, or the one `$ref` of a
+/// nullable `oneOf: [null, $ref]`. `None` for an inline schema.
+fn schema_name(schema: &Value) -> Option<&str> {
+    let reference = schema["$ref"].as_str().or_else(|| {
+        let variants = schema["oneOf"].as_array()?;
+        let mut refs = variants.iter().filter_map(|v| v["$ref"].as_str());
+        let reference = refs.next()?;
+        let rest_null = variants
+            .iter()
+            .all(|v| v.get("$ref").is_some() || v["type"] == "null");
+        (refs.next().is_none() && rest_null).then_some(reference)
+    })?;
+    reference.rsplit('/').next()
+}
+
+/// Every object schema in the document, inline ones (a page's `items`)
+/// included, as `(where, properties)`.
+fn object_schemas(json: &Value) -> Vec<(String, &serde_json::Map<String, Value>)> {
+    fn walk<'a>(
+        at: String,
+        value: &'a Value,
+        found: &mut Vec<(String, &'a serde_json::Map<String, Value>)>,
+    ) {
+        match value {
+            Value::Object(map) => {
+                if let Some(properties) = map.get("properties").and_then(Value::as_object) {
+                    found.push((at.clone(), properties));
+                }
+                for (key, child) in map {
+                    walk(format!("{at}/{key}"), child, found);
+                }
+            }
+            Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    walk(format!("{at}/{i}"), child, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(String::new(), json, &mut found);
+    found
+}
+
+/// Issue #127: a schema is named after what it is (`Arrangement`, `Token`),
+/// not after being an answer.
+#[test]
+fn no_schema_is_called_a_response() {
+    let json = build_openapi_json();
+    let named: Vec<&String> = json["components"]["schemas"]
+        .as_object()
+        .expect("schemas object")
+        .keys()
+        .filter(|name| name.ends_with("Response"))
+        .collect();
+    assert!(named.is_empty(), "drop the `Response` suffix: {named:?}");
+}
+
+/// Issue #127: a field with a fixed vocabulary says so in the contract, in
+/// requests and responses alike, so a generated client gets an enum and not a
+/// string. `Tag.kind` is free text by design.
+#[test]
+fn fixed_vocabularies_are_enums() {
+    const FIELDS: &[&str] = &["status", "type", "format", "conversionQuality", "role"];
+    let json = build_openapi_json();
+    let mut checked = std::collections::BTreeSet::new();
+    let mut violations = Vec::new();
+    for (at, properties) in object_schemas(&json) {
+        // RFC 7807 members: `type` is a URI and `status` a number.
+        if at.ends_with("/ProblemDetails") {
+            continue;
+        }
+        for field in FIELDS {
+            let Some(schema) = properties.get(*field) else {
+                continue;
+            };
+            checked.insert(*field);
+            let is_enum = schema_name(schema)
+                .is_some_and(|name| json["components"]["schemas"][name]["enum"].is_array());
+            if !is_enum {
+                violations.push(format!("{at}: `{field}` is not an enum: {schema}"));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+    assert_eq!(checked.len(), FIELDS.len(), "only found {checked:?}");
+}
+
+/// Issue #127: the same metadata everywhere. `/v1` serves live rows only, so
+/// `deletedAt` could only ever be `null`; an entity that says when it was last
+/// written also says who created it; and a collection item's id is
+/// `collectionItemId` in every body (paths keep `{itemId}`).
+#[test]
+fn metadata_fields_are_consistent() {
+    let json = build_openapi_json();
+    let mut violations = Vec::new();
+    for (at, properties) in object_schemas(&json) {
+        if properties.contains_key("deletedAt") {
+            violations.push(format!("{at}: drop `deletedAt`"));
+        }
+        if properties.contains_key("updatedAt") && !properties.contains_key("createdBy") {
+            violations.push(format!("{at}: has `updatedAt` but no `createdBy`"));
+        }
+        for name in properties.keys() {
+            if name.to_lowercase().ends_with("itemid")
+                && !name.to_lowercase().ends_with("collectionitemid")
+            {
+                violations.push(format!("{at}: `{name}` should be `collectionItemId`"));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
 /// Issue #74: list endpoints return the `{ items, total, limit, offset }`

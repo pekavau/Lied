@@ -79,6 +79,19 @@ one `routes!(…)`; the module's router is merged into `v1::api_router`.
   (`error_responses_use_problem_details_schema`); the profiles already do this.
 - **Schemas.** DTOs derive `ToSchema` with `#[serde(rename_all = "camelCase")]`
   (`schema_properties_are_camel_case`).
+- **Schema names.** A resource schema is the resource (`Arrangement`), never
+  `…Response` (`no_schema_is_called_a_response`); if the Rust type needs the
+  suffix to stay apart from the domain struct, set `#[schema(as = …)]`. A
+  request body is `<Verb><Resource>Request`
+  (`request_schemas_are_named_after_their_resource`).
+- **Fixed vocabularies** are enums in requests and responses, declared with
+  `text_enum!` (`domain/mod.rs`) next to the entity, so column, wire and
+  contract share one list (`fixed_vocabularies_are_enums`).
+- **Metadata.** A resource with `updatedAt` also has `createdBy`. No
+  `deletedAt`: `/v1` serves live rows only. A collection item's id is
+  `collectionItemId` in bodies, `{itemId}` in paths
+  (`metadata_fields_are_consistent`).
+- **Previews.** The dry run of an action is `GET <action path>/preview`.
 
 ## 3. Extract with the Problem Details wrappers
 

@@ -188,7 +188,7 @@ async fn seed_arrangement(state: &AppState, org_id: Uuid, title: &str) -> Uuid {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: lied::domain::arrangement::ArrangementStatus::Active,
             duration_seconds: None,
             difficulty: None,
             difficulty_ratings: None,
@@ -646,7 +646,7 @@ async fn saving_an_untouched_multiline_note_does_not_rewrite_it() {
         Uuid::now_v7(),
         arr,
         conductor_id,
-        "tempo",
+        lied::domain::global_annotation::AnnotationType::Tempo,
         "bar 12: rit.\nbar 40: a tempo",
     )
     .await

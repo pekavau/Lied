@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::auth::csrf;
 use crate::auth::extractors::AuthSession;
+use crate::domain::arrangement::ArrangementStatus;
 use crate::domain::audit_log::{audit, AuditContext};
 use crate::domain::{arrangement, global_annotation, instrument, tag, voice, work};
 use crate::listing::{self, check_if_match, SortDirection};
@@ -219,7 +220,7 @@ struct Parsed {
     purchase_date: Option<NaiveDate>,
     license_notes: Option<String>,
     copy_count_allowed: Option<i32>,
-    status: String,
+    status: ArrangementStatus,
     duration_seconds: Option<i32>,
     difficulty: Option<i16>,
     difficulty_ratings: Option<serde_json::Value>,
@@ -270,10 +271,12 @@ impl ArrangementForm {
             None => None,
         };
 
-        let status = blank_to_none(self.status.clone()).unwrap_or_else(|| "active".to_string());
-        if status != "active" && status != "archived" {
-            return Err("Status must be either active or archived.".to_string());
-        }
+        let status = match blank_to_none(self.status.clone()) {
+            None => ArrangementStatus::Active,
+            Some(raw) => {
+                ArrangementStatus::parse(&raw).ok_or("Status must be either active or archived.")?
+            }
+        };
 
         let duration_seconds = match blank_to_none(self.duration_seconds.clone()) {
             Some(raw) => {
@@ -365,7 +368,7 @@ impl Parsed {
             purchase_date: self.purchase_date,
             license_notes: self.license_notes.as_deref(),
             copy_count_allowed: self.copy_count_allowed,
-            status: &self.status,
+            status: self.status,
             duration_seconds: self.duration_seconds,
             difficulty: self.difficulty,
             difficulty_ratings: self.difficulty_ratings.clone(),
@@ -1135,8 +1138,8 @@ fn arrangement_form_fields(
     };
     let selected_work = existing.and_then(|a| a.work_id);
     let selected_status = existing
-        .map(|a| a.status.clone())
-        .unwrap_or_else(|| "active".to_string());
+        .map(|a| a.status)
+        .unwrap_or(ArrangementStatus::Active);
 
     html! {
         label { "Title " input type="text" name="title" required
@@ -1160,8 +1163,9 @@ fn arrangement_form_fields(
             value=(existing.and_then(|a| a.copy_count_allowed).map(|n| n.to_string()).unwrap_or_default()); }
         label { "Status "
             select name="status" {
-                option value="active" selected[selected_status == "active"] { "active" }
-                option value="archived" selected[selected_status == "archived"] { "archived" }
+                @for status in ArrangementStatus::ALL {
+                    option value=(status) selected[selected_status == *status] { (status) }
+                }
             }
         }
         label { "Duration (seconds) " input type="number" name="duration_seconds" min="0"
@@ -1949,7 +1953,10 @@ mod tests {
 
     #[test]
     fn status_defaults_to_active_and_rejects_unknown() {
-        assert_eq!(with_title().parse().unwrap().status, "active");
+        assert_eq!(
+            with_title().parse().unwrap().status,
+            ArrangementStatus::Active
+        );
         let f = ArrangementForm {
             status: Some("retired".to_string()),
             ..with_title()

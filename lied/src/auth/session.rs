@@ -135,6 +135,7 @@ pub async fn login(
         is_system_admin: candidate.is_system_admin,
         created_at: candidate.created_at,
         updated_at: candidate.updated_at,
+        created_by: candidate.created_by,
     })
 }
 

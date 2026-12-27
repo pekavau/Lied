@@ -58,6 +58,8 @@ pub struct CollectionItem {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
+    /// Always `null` on `/v1`, which serves live rows only, so not sent.
+    #[serde(skip)]
     pub deleted_at: Option<DateTime<Utc>>,
 }
 
@@ -532,28 +534,7 @@ fn map_write_error(err: sqlx::Error) -> CollectionItemError {
 // ── The collection lock and the layout ─────────────────────────────────────
 
 /// A collection's type, as it decides the numbering rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Program,
-    Standing,
-}
-
-impl Kind {
-    pub fn parse(collection_type: &str) -> Kind {
-        if collection_type == "standing" {
-            Kind::Standing
-        } else {
-            Kind::Program
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Program => "program",
-            Kind::Standing => "standing",
-        }
-    }
-}
+pub use crate::domain::collection::CollectionType as Kind;
 
 /// What a write needs to know about the collection it holds the lock on.
 #[derive(Debug, Clone, Copy)]
@@ -570,7 +551,7 @@ pub(crate) async fn lock_collection(
     collection_id: Uuid,
 ) -> Result<Locked, CollectionItemError> {
     let row = sqlx::query!(
-        r#"SELECT type as "collection_type!", number_width FROM collection
+        r#"SELECT type as "collection_type!: Kind", number_width FROM collection
            WHERE id = $1 AND deleted_at IS NULL
            FOR NO KEY UPDATE"#,
         collection_id,
@@ -579,7 +560,7 @@ pub(crate) async fn lock_collection(
     .await?
     .ok_or(CollectionItemError::CollectionGone)?;
     Ok(Locked {
-        kind: Kind::parse(&row.collection_type),
+        kind: row.collection_type,
         number_width: row.number_width,
     })
 }
@@ -1037,11 +1018,11 @@ fn check_fields(kind: Kind, placement: Placement<'_>) -> Result<(), CollectionIt
     match kind {
         Kind::Program if placement.label.is_some() => Err(CollectionItemError::WrongField {
             field: "label",
-            collection_type: kind.name(),
+            collection_type: kind.as_str(),
         }),
         Kind::Standing if placement.position.is_some() => Err(CollectionItemError::WrongField {
             field: "position",
-            collection_type: kind.name(),
+            collection_type: kind.as_str(),
         }),
         _ => Ok(()),
     }
@@ -1487,7 +1468,7 @@ pub async fn restore(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RenumberChange {
-    pub item_id: Uuid,
+    pub collection_item_id: Uuid,
     pub from: String,
     pub to: String,
 }
@@ -1566,7 +1547,7 @@ fn plan_renumber(
         while let Some(slot) = rest.next_if(|s| end.is_none_or(|e| s.label.number() < e)) {
             let to = Label::plain(u16::try_from(*next).unwrap_or(u16::MAX));
             changes.push(RenumberChange {
-                item_id: slot.id,
+                collection_item_id: slot.id,
                 from: slot.label.to_string(),
                 to: to.to_string(),
             });

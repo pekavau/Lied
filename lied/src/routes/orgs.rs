@@ -78,6 +78,7 @@ fn validation_error(report: garde::Report) -> AppError {
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = Organization)]
 pub(crate) struct OrganizationResponse {
     pub id: Uuid,
     pub name: String,
@@ -88,6 +89,7 @@ pub(crate) struct OrganizationResponse {
     pub musicians_read_archive: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<organization::Organization> for OrganizationResponse {
@@ -99,6 +101,7 @@ impl From<organization::Organization> for OrganizationResponse {
             musicians_read_archive: o.musicians_read_archive,
             created_at: o.created_at,
             updated_at: o.updated_at,
+            created_by: o.created_by,
         }
     }
 }
@@ -795,6 +798,7 @@ async fn delete_user(
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = Membership)]
 pub(crate) struct MembershipResponse {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -805,6 +809,7 @@ pub(crate) struct MembershipResponse {
     pub principal_instrument_ids: Vec<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 impl From<membership::Membership> for MembershipResponse {
@@ -819,6 +824,7 @@ impl From<membership::Membership> for MembershipResponse {
             principal_instrument_ids: m.principal_instrument_ids,
             created_at: m.created_at,
             updated_at: m.updated_at,
+            created_by: m.created_by,
         }
     }
 }
@@ -828,7 +834,7 @@ impl From<membership::Membership> for MembershipResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateMemberRequest {
     user_id: Uuid,
-    role: String,
+    role: Role,
     instrument_ids: Option<Vec<Uuid>>,
     is_principal: Option<bool>,
     principal_instrument_ids: Option<Vec<Uuid>>,
@@ -840,7 +846,7 @@ struct CreateMemberRequest {
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateMemberRequest {
-    role: Option<String>,
+    role: Option<Role>,
     instrument_ids: Option<Vec<Uuid>>,
     is_principal: Option<bool>,
     principal_instrument_ids: Option<Vec<Uuid>>,
@@ -950,7 +956,7 @@ async fn create_member(
 ) -> Result<axum::response::Response, AppError> {
     require_org_role_v1(&state, &auth, org_id, Role::Owner).await?;
 
-    let role = parse_role_or_validation_error(&body.role)?;
+    let role = body.role;
     let instrument_ids = body.instrument_ids.unwrap_or_default();
     let principal_instrument_ids = body.principal_instrument_ids.unwrap_or_default();
     let is_principal = body.is_principal.unwrap_or(false);
@@ -1027,17 +1033,6 @@ fn membership_error_to_app_error(err: membership::MembershipError) -> AppError {
                 .to_string(),
         ),
     }
-}
-
-fn parse_role_or_validation_error(raw: &str) -> Result<Role, AppError> {
-    Role::parse(raw).ok_or_else(|| {
-        let mut report = garde::Report::new();
-        report.append(
-            garde::Path::new("role"),
-            garde::Error::new("role must be one of: owner, archivist, conductor, musician"),
-        );
-        AppError::Validation(report)
-    })
 }
 
 /// Look up a membership and verify it belongs to `org_id` (path scoping
@@ -1134,10 +1129,7 @@ async fn update_member(
 
     listing::require_if_match(&headers, current.updated_at)?;
 
-    let role = match body.role.as_deref() {
-        Some(role) => parse_role_or_validation_error(role)?,
-        None => current.role,
-    };
+    let role = body.role.unwrap_or(current.role);
     let instrument_ids = body
         .instrument_ids
         .unwrap_or_else(|| current.instrument_ids.clone());

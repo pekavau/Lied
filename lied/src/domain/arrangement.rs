@@ -16,6 +16,14 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+text_enum! {
+    /// `Arrangement.status`: which edition is in use.
+    pub enum ArrangementStatus {
+        Active = "active",
+        Archived = "archived",
+    }
+}
+
 /// Wire representation of an `arrangement` row. `camelCase` per docs/design.md's
 /// JSON-casing convention.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -32,7 +40,7 @@ pub struct Arrangement {
     pub purchase_date: Option<NaiveDate>,
     pub license_notes: Option<String>,
     pub copy_count_allowed: Option<i32>,
-    pub status: String,
+    pub status: ArrangementStatus,
     pub duration_seconds: Option<i32>,
     pub difficulty: Option<i16>,
     pub difficulty_ratings: Option<serde_json::Value>,
@@ -84,7 +92,7 @@ pub struct ArrangementFields<'a> {
     pub purchase_date: Option<NaiveDate>,
     pub license_notes: Option<&'a str>,
     pub copy_count_allowed: Option<i32>,
-    pub status: &'a str,
+    pub status: ArrangementStatus,
     pub duration_seconds: Option<i32>,
     pub difficulty: Option<i16>,
     pub difficulty_ratings: Option<serde_json::Value>,
@@ -114,16 +122,10 @@ impl InvalidField {
 /// PATCH that is the merge of the stored row and the patch, because a field
 /// that is fine on its own can disagree with one the client did not send
 /// (a new `difficulty` against a stored ABRSM rating). The CHECK constraints
-/// back up `status` and `difficulty`; the rest is enforced only here.
+/// back up `difficulty`; the rest is enforced only here.
 pub fn validate(fields: &ArrangementFields<'_>) -> Result<(), InvalidField> {
     if fields.title.trim().is_empty() {
         return Err(InvalidField::new("title", "title must not be empty"));
-    }
-    if !matches!(fields.status, "active" | "archived") {
-        return Err(InvalidField::new(
-            "status",
-            "status must be `active` or `archived`",
-        ));
     }
     if fields.difficulty.is_some_and(|d| !(1..=8).contains(&d)) {
         return Err(InvalidField::new(
@@ -198,7 +200,7 @@ struct Row {
     purchase_date: Option<NaiveDate>,
     license_notes: Option<String>,
     copy_count_allowed: Option<i32>,
-    status: String,
+    status: ArrangementStatus,
     duration_seconds: Option<i32>,
     difficulty: Option<i16>,
     difficulty_ratings: Option<serde_json::Value>,
@@ -264,7 +266,8 @@ pub async fn create(
             id, organization_id, title, slug, work_id, instrumentation, arranger,
             publisher,
             purchase_date as "purchase_date: NaiveDate",
-            license_notes, copy_count_allowed, status,
+            license_notes, copy_count_allowed,
+            status as "status: ArrangementStatus",
             duration_seconds, difficulty, difficulty_ratings, difficulty_notes,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -282,7 +285,7 @@ pub async fn create(
         fields.purchase_date.map(|d| d.to_string()),
         fields.license_notes,
         fields.copy_count_allowed,
-        fields.status,
+        fields.status.as_str(),
         fields.duration_seconds,
         fields.difficulty,
         fields.difficulty_ratings,
@@ -306,7 +309,8 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Arrangement>, 
             id, organization_id, title, slug, work_id, instrumentation, arranger,
             publisher,
             purchase_date as "purchase_date: NaiveDate",
-            license_notes, copy_count_allowed, status,
+            license_notes, copy_count_allowed,
+            status as "status: ArrangementStatus",
             duration_seconds, difficulty, difficulty_ratings, difficulty_notes,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -337,7 +341,8 @@ pub async fn find_by_id_including_deleted(
             id, organization_id, title, slug, work_id, instrumentation, arranger,
             publisher,
             purchase_date as "purchase_date: NaiveDate",
-            license_notes, copy_count_allowed, status,
+            license_notes, copy_count_allowed,
+            status as "status: ArrangementStatus",
             duration_seconds, difficulty, difficulty_ratings, difficulty_notes,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -667,7 +672,8 @@ pub async fn update(
             id, organization_id, title, slug, work_id, instrumentation, arranger,
             publisher,
             purchase_date as "purchase_date: NaiveDate",
-            license_notes, copy_count_allowed, status,
+            license_notes, copy_count_allowed,
+            status as "status: ArrangementStatus",
             duration_seconds, difficulty, difficulty_ratings, difficulty_notes,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
@@ -683,7 +689,7 @@ pub async fn update(
         fields.purchase_date.map(|d| d.to_string()),
         fields.license_notes,
         fields.copy_count_allowed,
-        fields.status,
+        fields.status.as_str(),
         fields.duration_seconds,
         fields.difficulty,
         fields.difficulty_ratings,
@@ -757,7 +763,7 @@ mod tests {
             purchase_date: None,
             license_notes: None,
             copy_count_allowed: None,
-            status: "active",
+            status: ArrangementStatus::Active,
             duration_seconds: None,
             difficulty,
             difficulty_ratings: ratings,
@@ -775,9 +781,6 @@ mod tests {
             field_of(validate(&fields(Some(9), None))),
             Some("difficulty")
         );
-        let mut f = fields(None, None);
-        f.status = "retired";
-        assert_eq!(field_of(validate(&f)), Some("status"));
         let mut f = fields(None, None);
         f.copy_count_allowed = Some(-1);
         assert_eq!(field_of(validate(&f)), Some("copyCountAllowed"));

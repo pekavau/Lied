@@ -23,6 +23,7 @@ pub struct User {
     pub is_system_admin: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 /// Internal row shape used only for auth checks (login, bearer/session
@@ -39,6 +40,7 @@ pub struct UserWithHash {
     pub is_system_admin: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -88,7 +90,8 @@ pub async fn create(
             id, slug, username::text as "username!", email::text as "email",
             display_name, is_system_admin,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         slug,
@@ -112,6 +115,7 @@ pub async fn create(
         is_system_admin: row.is_system_admin,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     })
 }
 
@@ -127,7 +131,8 @@ pub async fn find_by_username(
             id, slug, username::text as "username!", email::text as "email",
             password_hash, display_name, is_system_admin,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         FROM "user"
         WHERE username = $1
         "#,
@@ -146,6 +151,7 @@ pub async fn find_by_username(
         is_system_admin: row.is_system_admin,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     }))
 }
 
@@ -157,7 +163,8 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::E
             id, slug, username::text as "username!", email::text as "email",
             display_name, is_system_admin,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         FROM "user"
         WHERE id = $1
         "#,
@@ -175,6 +182,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::E
         is_system_admin: row.is_system_admin,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        created_by: row.created_by,
     }))
 }
 
@@ -223,6 +231,7 @@ pub async fn list(
             display_name, is_system_admin,
             created_at,
             updated_at,
+            created_by,
             count(*) OVER() as total
         FROM "user"
         WHERE ($3::text IS NULL OR username ILIKE '%' || $3 || '%')
@@ -262,6 +271,7 @@ pub async fn list(
                 is_system_admin: row.try_get("is_system_admin")?,
                 created_at: row.try_get("created_at")?,
                 updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;

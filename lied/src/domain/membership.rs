@@ -17,38 +17,20 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-/// `Membership.role` (CLAUDE.md: text + CHECK, not a native PG enum — see
-/// Implementation conventions). Ordered loosely by seniority for readability
-/// only; the database is the source of truth for valid values via CHECK.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Owner,
-    Archivist,
-    Conductor,
-    Musician,
+text_enum! {
+    /// `Membership.role` (CLAUDE.md: text + CHECK, not a native PG enum — see
+    /// Implementation conventions). Ordered loosely by seniority for
+    /// readability only; the database is the source of truth for valid values
+    /// via CHECK.
+    pub enum Role {
+        Owner = "owner",
+        Archivist = "archivist",
+        Conductor = "conductor",
+        Musician = "musician",
+    }
 }
 
 impl Role {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Role::Owner => "owner",
-            Role::Archivist => "archivist",
-            Role::Conductor => "conductor",
-            Role::Musician => "musician",
-        }
-    }
-
-    pub fn parse(input: &str) -> Option<Role> {
-        match input {
-            "owner" => Some(Role::Owner),
-            "archivist" => Some(Role::Archivist),
-            "conductor" => Some(Role::Conductor),
-            "musician" => Some(Role::Musician),
-            _ => None,
-        }
-    }
-
     // --- Permission matrix (docs/design.md "Permission matrix") ---
     //
     // The single source of truth for the org-role capability rows, so the
@@ -103,6 +85,7 @@ pub struct Membership {
     pub principal_instrument_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -129,6 +112,7 @@ struct Row {
     principal_instrument_ids: Vec<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    created_by: Option<Uuid>,
 }
 
 impl Row {
@@ -151,6 +135,7 @@ impl Row {
             principal_instrument_ids: self.principal_instrument_ids,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            created_by: self.created_by,
         }
     }
 }
@@ -249,7 +234,8 @@ pub async fn create(
             id, user_id, organization_id, role,
             instrument_ids, is_principal, principal_instrument_ids,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         user_id,
@@ -279,7 +265,8 @@ pub async fn find_by_id(
             id, user_id, organization_id, role,
             instrument_ids, is_principal, principal_instrument_ids,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         FROM membership
         WHERE id = $1
         "#,
@@ -305,7 +292,8 @@ pub async fn find_by_user_and_org(
             id, user_id, organization_id, role,
             instrument_ids, is_principal, principal_instrument_ids,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         FROM membership
         WHERE user_id = $1 AND organization_id = $2
         "#,
@@ -383,6 +371,7 @@ pub async fn list_for_org(
             instrument_ids, is_principal, principal_instrument_ids,
             created_at,
             updated_at,
+            created_by,
             count(*) OVER() as total
         FROM membership
         WHERE organization_id = $3 AND ($4::text IS NULL OR role = $4)
@@ -427,6 +416,7 @@ pub async fn list_for_org(
                 principal_instrument_ids: row.try_get("principal_instrument_ids")?,
                 created_at: row.try_get("created_at")?,
                 updated_at: row.try_get("updated_at")?,
+                created_by: row.try_get("created_by")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -521,7 +511,8 @@ pub async fn update(
             id, user_id, organization_id, role,
             instrument_ids, is_principal, principal_instrument_ids,
             created_at as "created_at: DateTime<Utc>",
-            updated_at as "updated_at: DateTime<Utc>"
+            updated_at as "updated_at: DateTime<Utc>",
+            created_by
         "#,
         id,
         fields.role.as_str(),

@@ -721,3 +721,59 @@ async fn voice_instrument_migration_keeps_each_voices_instrument_as_its_primary(
     .unwrap();
     assert!(!column, "voice.instrument_id is dropped");
 }
+
+/// A fixed vocabulary lives twice, in the column's CHECK and in the Rust enum
+/// (`text_enum!`), and a value only one of them knows is a failed read or a
+/// failed write. Compare the lists (#127).
+#[tokio::test]
+async fn enums_match_their_check_constraints() {
+    use lied::domain::{arrangement, collection, file, global_annotation, membership};
+
+    fn values<T: std::fmt::Display>(all: &[T]) -> std::collections::BTreeSet<String> {
+        all.iter().map(ToString::to_string).collect()
+    }
+    let db = TestDb::create_and_migrate().await;
+    for (table, column, expected) in [
+        ("membership", "role", values(membership::Role::ALL)),
+        (
+            "arrangement",
+            "status",
+            values(arrangement::ArrangementStatus::ALL),
+        ),
+        ("file", "format", values(file::FileFormat::ALL)),
+        (
+            "file",
+            "conversion_quality",
+            values(file::ConversionQuality::ALL),
+        ),
+        (
+            "collection",
+            "type",
+            values(collection::CollectionType::ALL),
+        ),
+        (
+            "global_annotation",
+            "type",
+            values(global_annotation::AnnotationType::ALL),
+        ),
+    ] {
+        // The CHECKs on this column alone, as `… ARRAY['a'::text, 'b'::text] …`.
+        let checks: Vec<String> = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(c.oid)
+             FROM pg_constraint c
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+             WHERE c.contype = 'c' AND c.conrelid = $1::text::regclass AND a.attname = $2",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let allowed: std::collections::BTreeSet<String> = checks
+            .iter()
+            .flat_map(|check| check.split('\'').skip(1).step_by(2))
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(allowed, expected, "{table}.{column}: {checks:?}");
+    }
+}

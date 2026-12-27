@@ -218,7 +218,7 @@ async fn seed_programme_named(pool: &PgPool, org_id: Uuid, name: &str) -> Progra
         org_id,
         name,
         &collection::slugify(name),
-        "program",
+        lied::domain::collection::CollectionType::Program,
         3,
         None,
     )
@@ -244,7 +244,7 @@ async fn seed_programme_named(pool: &PgPool, org_id: Uuid, name: &str) -> Progra
                 purchase_date: None,
                 license_notes: None,
                 copy_count_allowed: None,
-                status: "active",
+                status: lied::domain::arrangement::ArrangementStatus::Active,
                 duration_seconds: None,
                 difficulty: None,
                 difficulty_ratings: None,
@@ -655,7 +655,7 @@ async fn the_org_wide_query_agrees_with_the_per_collection_one() {
         org_id,
         "Empty Book",
         "empty-book",
-        "standing",
+        lied::domain::collection::CollectionType::Standing,
         3,
         None,
     )
@@ -952,7 +952,7 @@ async fn the_per_item_query_returns_only_that_item() {
         .await
         .expect("query")
         .expect("the item exists");
-        assert_eq!(item.item_id, *item_id);
+        assert_eq!(item.collection_item_id, *item_id);
         assert_eq!(item.position as usize, position + 1);
         assert_eq!(item.voices.len(), 2, "only this piece's voices");
     }
