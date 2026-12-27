@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/app-passwords", get(list_page).post(create_submit))
         .route("/app-passwords/:id/revoke", post(revoke_submit))
+        .route("/app-passwords/:id/delete", post(delete_submit))
 }
 
 /// Copies a field to the clipboard. The buttons are hidden until this runs, so
@@ -185,7 +186,13 @@ async fn render(
                             }
                             td {
                                 @match p.revoked_at {
-                                    Some(at) => { span class="muted" { "revoked " (when(at)) } }
+                                    Some(at) => {
+                                        span class="muted" { "revoked " (when(at)) } " "
+                                        form class="inline" method="post" action={ "/admin/app-passwords/" (p.id) "/delete" } {
+                                            (layout::csrf_field(&token))
+                                            button type="submit" { "Delete" }
+                                        }
+                                    }
                                     None => {
                                         form class="inline" method="post" action={ "/admin/app-passwords/" (p.id) "/revoke" } {
                                             (layout::csrf_field(&token))
@@ -297,8 +304,8 @@ async fn create_submit(
         }
         Err(AppPasswordError::DuplicateName) => {
             let notice = Notice::Error(format!(
-                "You already have an app password named \u{201c}{name}\u{201d} \
-                 (revoked ones keep their name). Choose another."
+                "You already have an app password named \u{201c}{name}\u{201d}. \
+                 Choose another name, or revoke that one first."
             ));
             render(
                 &state,
@@ -365,6 +372,52 @@ async fn revoke_submit(
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Html("<p class=\"error\">Could not revoke the app password.</p>"),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST /admin/app-passwords/{id}/delete` — remove one of the caller's own
+/// revoked app passwords from the list (#150). An active one is a 404, like
+/// someone else's: it has to be revoked first, so that tidying up cuts off no
+/// device.
+async fn delete_submit(
+    State(state): State<AppState>,
+    auth: Option<AuthSession>,
+    RequestId(request_id): RequestId,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(AuthSession(user)) = auth else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    match app_password::delete_revoked(&state.db, id, user.id).await {
+        Ok(Some(deleted)) => {
+            audit(
+                &state.db,
+                &AuditContext {
+                    actor_user_id: Some(user.id),
+                    org_id: None,
+                    request_id: Some(request_id),
+                },
+                "auth.app_password_deleted",
+                "app_password",
+                Some(id),
+                serde_json::json!({ "name": deleted.name, "prefix": deleted.prefix }),
+            )
+            .await;
+            Redirect::to("/admin/app-passwords").into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Html("<p class=\"error\">Revoked app password not found.</p>"),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "failed to delete app password");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html("<p class=\"error\">Could not delete the app password.</p>"),
             )
                 .into_response()
         }

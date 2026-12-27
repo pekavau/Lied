@@ -38,7 +38,7 @@ pub struct AppPasswordCandidate {
 pub enum AppPasswordError {
     #[error("database error")]
     Database(#[from] sqlx::Error),
-    #[error("an app password with this name already exists")]
+    #[error("an active app password with this name already exists")]
     DuplicateName,
     #[error("failed to generate an app password")]
     Generate,
@@ -165,6 +165,33 @@ pub async fn revoke(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<bool, sqlx
     .await?;
 
     Ok(result.rows_affected() > 0)
+}
+
+/// Remove a **revoked** app password of the user's, so that it no longer clutters
+/// the list (#150). Returns what is needed to audit it, or `None` if there is
+/// no such revoked one; an active one has to be revoked first.
+pub async fn delete_revoked(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<DeletedAppPassword>, sqlx::Error> {
+    sqlx::query_as!(
+        DeletedAppPassword,
+        r#"DELETE FROM app_password
+           WHERE id = $1 AND user_id = $2 AND revoked_at IS NOT NULL
+           RETURNING name, prefix"#,
+        id,
+        user_id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// What the audit log keeps of a deleted app password.
+#[derive(Debug, Clone)]
+pub struct DeletedAppPassword {
+    pub name: String,
+    pub prefix: String,
 }
 
 /// Candidate rows for WebDAV Basic-auth resolution: app passwords for
