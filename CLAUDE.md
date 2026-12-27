@@ -29,7 +29,7 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 - `cargo fmt --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test --all`
-- `cargo deny check` — license + security policy on dependencies
+- `cargo deny check` — license + security policy on dependencies; the advisories part also runs weekly on `main` (`.github/workflows/advisories.yml`), since new advisories appear without a push
 - `cargo sqlx prepare --check` — verifies `.sqlx/` cache matches the queries in code
 - Docker image builds successfully (with `SQLX_OFFLINE=true`)
 
