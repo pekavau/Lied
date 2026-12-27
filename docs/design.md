@@ -174,7 +174,7 @@ This is the product's outer boundary — distinct from the *deferral* lists in t
 **Audio & performance media**
 - **Audio playback, MIDI synthesis, or playback of scores.**
 - **Audio/video recordings as managed entities** — Lied is a sheet-music archive, not a media library, and has no first-class model for recordings. (A loose file may live in `/users/<user>/library/`, but it is not modeled.)
-- **Practice tooling** — metronome, tuner, slow-down/loop trainers, page-turn pedals. These belong in a display client, which is itself deferred indefinitely.
+- **Practice tooling** — metronome, tuner, slow-down/loop trainers, page-turn pedals. These belong in a display client, not in the server.
 - **Live performance sync** — networked page-turning across stands, conductor-driven page advance.
 
 **Rights, commerce, and provenance beyond notes**
@@ -188,7 +188,6 @@ This is the product's outer boundary — distinct from the *deferral* lists in t
 - **Concert/event management** — ticketing, venue booking, printed-handout programs. A Lied `Collection` is the *musical* program (pieces + parts), not the event.
 
 **Infrastructure Lied relies on but does not provide**
-- **A bundled display/reader app** — deferred indefinitely; musicians use forScore, MobileSheets, Xodo, or an OS file manager against WebDAV.
 - **Identity provider** — Lied is an OIDC *client* (deferred), never an IdP for other systems.
 - **General cloud file sync** (Dropbox/Drive-style) — the WebDAV surface is scoped to the music tree, not arbitrary file storage. `/users/<user>/library/` is a convenience, not a sync product.
 - **Email/SMS delivery infrastructure** — the deferred notification flow hands off to an external SMTP/provider; Lied runs no mail server.
@@ -804,7 +803,7 @@ Musicians can use existing apps against the WebDAV interface:
 - **Notation software:** MuseScore (MusicXML), Frescobaldi (LilyPond)
 - **OS file manager:** for general browsing and access
 
-A purpose-built display/reader app is a future consideration, not an initial requirement.
+A purpose-built reader app is planned for phase 3; its design is started in [app-design.md](app-design.md).
 
 ### MCP server (deferred — see Phase cuts)
 
@@ -1579,7 +1578,7 @@ Model supports these; phase 1 has no implementation. Items marked **(→ phase 2
 - External repertoire discovery (UC-4).
 - Edition-switching UX (UC-20) and per-instrument variants per Membership (UC-19) — model supports both. Admin-side edition status + membership instrument config land in phase 2; the musician-facing switching UX stays phase 3+.
 - Annotation staleness indicator.
-- Purpose-built display app (already deferred indefinitely in the spec) — now scoped as the phase-3 consumer client.
+- Purpose-built display app — now scoped as the phase-3 consumer client, see [app-design.md](app-design.md).
 
 #### Trade-off accepted
 
@@ -1622,7 +1621,7 @@ This is chosen over building a client first because: (1) the archivist/planner w
 
 Still model-supported, still not built:
 
-- The **consumer / reader client** (musician + guest + conductor-in-performance): a cross-platform web + mobile app in its **own repository**, consuming `/v1` + the OpenAPI-generated types. It requires new backend plumbing not present in phase 2 — **CORS**, and a first-party username/password → JWT login with a **refresh-token** flow (the current 30-day JWT has no refresh model). Built ahead of it: `GET /v1/me`, the caller and their memberships (#97); guests reading their assigned parts on `/v1` (#99); and `GET /v1/me/parts`, the caller's parts across all their ensembles (#98). (Bearer-authed `/v1` file streaming with Range already exists from phase 1 — issue #7 — so that is *not* new work.) Covers UC-14, UC-15, UC-17, UC-18, the musician-facing side of UC-19 / UC-20, and the **principal's mobile/end-device coverage view** — the read-only console view ships in phase 2, the mobile-first surface is part of this client.
+- The **consumer / reader client** (musician + guest + conductor-in-performance): designed in [app-design.md](app-design.md), which takes precedence over this entry. It lives in this repository (an own one was planned before). It consumes `/v1` and needs two things there first: the files in `GET /v1/me/parts`, and a device login with an app password instead of the refresh-token flow planned before. **CORS** is only needed for a web client, which is not planned now. Built ahead of it: `GET /v1/me`, the caller and their memberships (#97); guests reading their assigned parts on `/v1` (#99); and `GET /v1/me/parts`, the caller's parts across all their ensembles (#98). (Bearer-authed `/v1` file streaming with Range already exists from phase 1 — issue #7 — so that is *not* new work.) Covers UC-14, UC-15, UC-17, UC-18, the musician-facing side of UC-19 / UC-20, and the **principal's mobile/end-device coverage view** — the read-only console view ships in phase 2, the mobile-first surface is part of this client.
 - Conversion pipelines (LilyPond → PDF, MusicXML → LilyPond) + the conversion-quality UI (UC-9/UC-10); OMR / Audiveris.
 - Distribution **delivery** (UC-12): notification email + sync. Assignment state (`notifiedAt` / `acknowledgedAt`) is settable in the phase-2 admin, but automated delivery is deferred.
 - OIDC / SSO; the MCP server; external repertoire discovery → purchase pipeline (UC-4); annotation staleness indicator; `difficulty_ratings` cross-scale search.
