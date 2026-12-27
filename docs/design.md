@@ -1440,7 +1440,7 @@ Anything that stands in for "external system that could be swapped" (session sto
 | Max list page size | `LIED_MAX_PAGE_SIZE` | 200 (default 50) | Offset/limit pagination ceiling (see HTTP & REST API conventions) |
 | Rate limit, authenticated | `LIED_RATELIMIT_AUTH_PER_MIN` | 120 req/min | HTMX UIs fire several requests per interaction |
 | Rate limit, unauthenticated | `LIED_RATELIMIT_ANON_PER_MIN` | 20 req/min | Per source IP |
-| Rate limit, login/password | `LIED_RATELIMIT_LOGIN_PER_MIN` | 10 req/min | Per IP; brute-force defense |
+| Rate limit, login/password | `LIED_RATELIMIT_LOGIN_PER_MIN` | 10 req/min | Per IP; brute-force defense. Also bounds the recorded WebDAV login failures per IP |
 | Metrics endpoint | `LIED_METRICS_ENABLED` | off | Unauthenticated `/metrics`; operator opts in |
 | API docs UI | `LIED_DOCS_ENABLED` | on | RapiDoc UI at `/docs`; `/openapi.json` always served |
 
@@ -1464,6 +1464,9 @@ Anything that stands in for "external system that could be swapped" (session sto
   - WebDAV is exempt from the per-request limiter (chatty PROPFIND/LOCK traffic) but subject to a generous per-identity ceiling.
 - **Audit logging** is shallow but present from day 1. The rule is **every write to any persistent entity is logged** — not an enumerated list. Concretely this covers:
   - **Auth events:** login (success/fail), logout, password change, OIDC link, app-password create/use/revoke.
+    - **A failed WebDAV login** (#142) is `auth.login_failed` with username, client address, TCP peer and a reason: `malformed_header`, `unknown_user`, `not_an_app_password` (e.g. the account password), `wrong_app_password` or `revoked`. It is also logged as a warning. The client address may come from a forged `X-Forwarded-For`, so the peer, which is the proxy if there is one, stands next to it. A revoked password is told by its prefix alone, without hashing. The client gets the same `401` for all of them. A request without credentials is how clients open, not a failure; a database failure is a `500`.
+    - **Bounded:** the same failure is recorded once a minute, and one address gets at most `LIED_RATELIMIT_LOGIN_PER_MIN` different ones recorded in that time (the log says once that more were left out), because a sync client repeats a wrong password on every request. This limits the records, not the requests.
+    - **No password is recorded**, not even one typed into the username field: the username is recorded only if there is such an account.
   - **Authorization events:** Membership create/update/delete, role change, principal-flag change, instrument-assignment change.
   - **Content writes:** create / update / soft-delete / hard-delete / undelete on Arrangement, Work, Voice, File, Collection, CollectionItem, PartAssignment (including `notified_at`/`acknowledged_at`), Tag, ArrangementTag, GlobalAnnotation, Instrument.
   - **Admin events:** org create/delete, user create/delete, system-admin grants, slug renames, secret rotation events.
