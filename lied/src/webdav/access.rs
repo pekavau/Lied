@@ -17,9 +17,11 @@
 //! `DavFileSystem` layer calls from `read_dir`/`metadata`; keeping them here
 //! makes the visibility policy unit-/integration-testable on its own.
 
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::domain::file;
 use crate::domain::membership::Role;
 
 /// How much of an org's arrangements tree a user may see: the shared
@@ -340,4 +342,218 @@ pub async fn visible_collection_items(
 /// with `GET /v1/orgs` (#124).
 pub async fn visible_org_slugs(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
     crate::domain::access::reachable_org_slugs(pool, user_id).await
+}
+
+// ── my parts (read-only computed view, issue #140) ─────────────────────────
+//
+// What the caller plays, whatever their role: only live part assignments
+// count, with the liveness rule of `domain::access`. Staff scope is
+// deliberately ignored here; the whole archive is under `/orgs`.
+
+/// Slugs of the organizations the user holds a live part in, ordered.
+pub async fn my_part_org_slugs(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT DISTINCT o.slug FROM part_assignment pa
+           JOIN collection_item ci ON ci.id = pa.collection_item_id
+           JOIN collection c ON c.id = ci.collection_id
+           JOIN voice v ON v.id = pa.voice_id
+           JOIN arrangement a ON a.id = v.arrangement_id
+           JOIN organization o ON o.id = c.organization_id
+           WHERE pa.user_id = $1
+             AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
+             AND v.deleted_at IS NULL AND a.deleted_at IS NULL
+           ORDER BY o.slug"#,
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Slugs of an organization's collections the user holds a live part in,
+/// ordered.
+pub async fn my_part_collection_slugs(
+    pool: &PgPool,
+    user_id: Uuid,
+    org_slug: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT DISTINCT c.slug FROM part_assignment pa
+           JOIN collection_item ci ON ci.id = pa.collection_item_id
+           JOIN collection c ON c.id = ci.collection_id
+           JOIN voice v ON v.id = pa.voice_id
+           JOIN arrangement a ON a.id = v.arrangement_id
+           JOIN organization o ON o.id = c.organization_id
+           WHERE pa.user_id = $1 AND o.slug = $2
+             AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
+             AND v.deleted_at IS NULL AND a.deleted_at IS NULL
+           ORDER BY c.slug"#,
+        user_id,
+        org_slug,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// A file of a part the user holds, as the flat view shows it.
+#[derive(Debug, Clone)]
+pub struct MyPartFile {
+    /// Its name in the view; unique within the collection.
+    pub filename: String,
+    /// Its object-storage key.
+    pub key: String,
+    /// When this name last got other content, as far as the rows can say: the
+    /// file's change or the assignment, whichever is later.
+    pub changed_at: DateTime<Utc>,
+}
+
+/// The files of the user's live parts in one collection, in the order of the
+/// pieces. Names are given by [`flat_names`].
+pub async fn my_part_files(
+    pool: &PgPool,
+    user_id: Uuid,
+    org_slug: &str,
+    collection_slug: &str,
+) -> Result<Vec<MyPartFile>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT DISTINCT ci.position, ci.id AS item_id, ci.label, c.number_width,
+                  a.slug AS arrangement_slug, v.slug AS voice_slug,
+                  f.id AS file_id, f.name, f.mime_type,
+                  GREATEST(f.updated_at, pa.created_at) AS "changed_at!: DateTime<Utc>"
+           FROM part_assignment pa
+           JOIN collection_item ci ON ci.id = pa.collection_item_id
+           JOIN collection c ON c.id = ci.collection_id
+           JOIN voice v ON v.id = pa.voice_id
+           JOIN arrangement a ON a.id = v.arrangement_id
+           JOIN organization o ON o.id = c.organization_id
+           JOIN file f ON f.voice_id = v.id AND f.deleted_at IS NULL
+           WHERE pa.user_id = $1 AND o.slug = $2 AND c.slug = $3
+             AND ci.deleted_at IS NULL AND c.deleted_at IS NULL
+             AND v.deleted_at IS NULL AND a.deleted_at IS NULL
+           ORDER BY ci.position, ci.id, v.slug, f.name, f.id"#,
+        user_id,
+        org_slug,
+        collection_slug,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut sources = Vec::with_capacity(rows.len());
+    let mut stored = Vec::with_capacity(rows.len());
+    for r in rows {
+        let Some((_, ext)) = file::format_and_ext_for_mime(&r.mime_type) else {
+            continue; // a stored-data bug; the other listings skip it too
+        };
+        stored.push((
+            file::derived_key(
+                org_slug,
+                &r.arrangement_slug,
+                Some(&r.voice_slug),
+                &r.name,
+                ext,
+            ),
+            r.changed_at,
+        ));
+        sources.push(FlatSource {
+            piece: crate::domain::collection_item::folder_name(
+                &r.label,
+                r.number_width,
+                &r.arrangement_slug,
+            ),
+            voice: r.voice_slug,
+            name: r.name,
+            ext,
+        });
+    }
+    Ok(flat_names(&sources)
+        .into_iter()
+        .zip(stored)
+        .map(|(filename, (key, changed_at))| MyPartFile {
+            filename,
+            key,
+            changed_at,
+        })
+        .collect())
+}
+
+/// What a flat name is made of.
+struct FlatSource {
+    /// `<padded label>-<arrangement slug>`; the label makes it unique per piece.
+    piece: String,
+    voice: String,
+    name: String,
+    ext: &'static str,
+}
+
+/// The flat view's file names: `<piece>.<ext>`. If the user has several files
+/// of one type for a piece, all of them carry the voice
+/// (`<piece>-<voice>.<ext>`), and if that is not enough the file's own name
+/// (`<piece>-<voice>_<name>.<ext>`). A slug holds no `_`, so the last form
+/// cannot be ambiguous. Which form applies depends only on the set of files,
+/// never on their order: a sync client goes by the name, and two files must not
+/// trade theirs between listings.
+fn flat_names(files: &[FlatSource]) -> Vec<String> {
+    files
+        .iter()
+        .map(|f| {
+            let same_piece = || {
+                files
+                    .iter()
+                    .filter(|o| o.piece == f.piece && o.ext == f.ext)
+            };
+            let voices: std::collections::HashSet<&str> =
+                same_piece().map(|o| o.voice.as_str()).collect();
+            let count = same_piece().count();
+            let (piece, voice, name, ext) = (&f.piece, &f.voice, &f.name, f.ext);
+            if count == 1 {
+                format!("{piece}.{ext}")
+            } else if voices.len() == count {
+                format!("{piece}-{voice}.{ext}")
+            } else {
+                format!("{piece}-{voice}_{name}.{ext}")
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{flat_names, FlatSource};
+
+    fn names(files: &[(&str, &str, &str, &'static str)]) -> Vec<String> {
+        let sources: Vec<FlatSource> = files
+            .iter()
+            .map(|(piece, voice, name, ext)| FlatSource {
+                piece: (*piece).to_string(),
+                voice: (*voice).to_string(),
+                name: (*name).to_string(),
+                ext,
+            })
+            .collect();
+        flat_names(&sources)
+    }
+
+    #[test]
+    fn flat_names_are_as_short_as_uniqueness_allows() {
+        assert_eq!(
+            names(&[
+                ("001-bolero", "flute-1", "part", "pdf"),
+                // Another type does not clash.
+                ("001-bolero", "flute-1", "part", "musicxml"),
+                ("002-la-mer", "flute-1", "part", "pdf"),
+                ("002-la-mer", "piccolo", "part", "pdf"),
+                ("003-jupiter", "flute", "1", "pdf"),
+                ("003-jupiter", "flute", "old", "pdf"),
+                ("003-jupiter", "flute-1", "part", "pdf"),
+            ]),
+            [
+                "001-bolero.pdf",
+                "001-bolero.musicxml",
+                "002-la-mer-flute-1.pdf",
+                "002-la-mer-piccolo.pdf",
+                "003-jupiter-flute_1.pdf",
+                "003-jupiter-flute_old.pdf",
+                "003-jupiter-flute-1_part.pdf",
+            ]
+        );
+    }
 }

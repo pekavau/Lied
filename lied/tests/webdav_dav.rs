@@ -2227,3 +2227,311 @@ async fn an_image_replaced_by_another_type_records_its_version() {
             .unwrap();
     assert!(recorded.is_some());
 }
+
+/// The entry names a depth-1 PROPFIND of `uri` lists, without `uri` itself.
+async fn listed(ctx: &Ctx, uri: &str, user: &SeededUser) -> Vec<String> {
+    let (status, body) = propfind_body(ctx, uri, user).await;
+    assert_eq!(status, 207, "{uri}: {body}");
+    let mut names: Vec<String> = body
+        .split("<D:href>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</D:href>").next())
+        .map(|href| href.trim_end_matches('/').to_string())
+        .filter(|href| href != uri.trim_end_matches('/'))
+        .filter_map(|href| href.rsplit('/').next().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+/// #140: `/my-parts` shows each caller the files of their own live parts and
+/// nothing else, flat, whatever their role.
+#[tokio::test]
+async fn my_parts_lists_only_the_callers_own_parts_flat() {
+    let ctx = Ctx::new().await;
+    let org = seed_org(&ctx.pool, "acme").await;
+    let other_org = seed_org(&ctx.pool, "other").await;
+    let arch = seed_user(&ctx.pool, org, "arch", Some("archivist")).await;
+    let admin = seed_user(&ctx.pool, org, "root", None).await;
+    sqlx::query("UPDATE \"user\" SET is_system_admin = true WHERE id = $1")
+        .bind(admin.id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let anna = seed_user(&ctx.pool, org, "anna", Some("musician")).await;
+    let guest = seed_user(&ctx.pool, org, "guest", None).await;
+
+    let book = seed_collection(&ctx.pool, org, "marches").await;
+    seed_collection(&ctx.pool, org, "unplayed").await;
+    seed_collection(&ctx.pool, other_org, "elsewhere").await;
+    let mut items = Vec::new();
+    for (n, slug) in [(1, "bolero"), (2, "la-mer")] {
+        let arr = seed_arr(&ctx.pool, org, slug).await;
+        let item = seed_item(&ctx.pool, book, arr, n).await;
+        let mut voices = Vec::new();
+        for voice in ["flute-1", "piccolo"] {
+            voices.push(seed_voice(&ctx.pool, arr, voice).await);
+            let uri = format!("/orgs/acme/arrangements/{slug}/voices/{voice}/part.pdf");
+            let body = format!("%PDF {slug} {voice}").into_bytes();
+            let (status, _) = send(&ctx.app, request("PUT", &uri, &basic(&arch), body)).await;
+            assert!(status.is_success());
+        }
+        items.push((item, voices));
+    }
+    let (bolero, la_mer) = (&items[0], &items[1]);
+    seed_part_assignment(&ctx.pool, bolero.0, bolero.1[0], anna.id).await;
+    seed_part_assignment(&ctx.pool, la_mer.0, la_mer.1[0], anna.id).await;
+    seed_part_assignment(&ctx.pool, la_mer.0, la_mer.1[1], anna.id).await;
+    seed_part_assignment(&ctx.pool, bolero.0, bolero.1[1], arch.id).await;
+    seed_part_assignment(&ctx.pool, la_mer.0, la_mer.1[1], guest.id).await;
+
+    // The address a device is given ends in a slash.
+    for root in ["/my-parts", "/my-parts/"] {
+        assert_eq!(listed(&ctx, root, &anna).await, ["acme"]);
+        assert!(listed(&ctx, root, &admin).await.is_empty());
+    }
+    assert_eq!(listed(&ctx, "/my-parts/acme", &anna).await, ["marches"]);
+    let uri = "/my-parts/acme/marches";
+    assert_eq!(
+        listed(&ctx, uri, &anna).await,
+        [
+            "001-bolero.pdf",
+            "002-la-mer-flute-1.pdf",
+            "002-la-mer-piccolo.pdf"
+        ]
+    );
+    // An archivist gets what they play here, not the band's parts.
+    assert_eq!(listed(&ctx, uri, &arch).await, ["001-bolero.pdf"]);
+    assert_eq!(listed(&ctx, uri, &guest).await, ["002-la-mer.pdf"]);
+
+    // The same name is each caller's own part.
+    for (user, content) in [
+        (&anna, &b"%PDF bolero flute-1"[..]),
+        (&arch, b"%PDF bolero piccolo"),
+    ] {
+        let get = request(
+            "GET",
+            &format!("{uri}/001-bolero.pdf"),
+            &basic(user),
+            vec![],
+        );
+        let (status, body) = send(&ctx.app, get).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body, content);
+    }
+    let mut ranged = request(
+        "GET",
+        &format!("{uri}/001-bolero.pdf"),
+        &basic(&anna),
+        vec![],
+    );
+    ranged
+        .headers_mut()
+        .insert(axum::http::header::RANGE, "bytes=5-10".parse().unwrap());
+    let (status, body) = send(&ctx.app, ranged).await;
+    assert_eq!(status, axum::http::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, b"bolero");
+    let (_, body) = propfind_body(&ctx, uri, &guest).await;
+    assert!(
+        body.contains("<D:getcontentlength>19</D:getcontentlength>"),
+        "{body}"
+    );
+
+    // What is not the caller's is not there, existing or not.
+    for (user, path) in [
+        (&guest, "/my-parts/acme/marches/001-bolero.pdf"),
+        (&anna, "/my-parts/acme/marches/003-nothing.pdf"),
+        (&anna, "/my-parts/acme/unplayed"),
+        (&anna, "/my-parts/other"),
+        (&anna, "/my-parts/nowhere"),
+        (&admin, "/my-parts/acme"),
+        (&admin, "/my-parts/acme/marches"),
+    ] {
+        assert_eq!(propfind_body(&ctx, path, user).await.0, 404, "{path}");
+    }
+
+    // A removed piece goes; removing the collection ends it all.
+    for (table, id) in [("collection_item", la_mer.0), ("collection", book)] {
+        let sql = format!("UPDATE {table} SET deleted_at = now() WHERE id = $1");
+        sqlx::query(&sql).bind(id).execute(&ctx.pool).await.unwrap();
+        if table == "collection_item" {
+            assert_eq!(listed(&ctx, uri, &anna).await, ["001-bolero.pdf"]);
+            assert_eq!(propfind_body(&ctx, uri, &guest).await.0, 404);
+        }
+    }
+    assert!(listed(&ctx, "/my-parts", &anna).await.is_empty());
+}
+
+/// #140: the view is computed, so nothing can be written through it, not even
+/// by an archivist who may change the file where it lives.
+#[tokio::test]
+async fn my_parts_is_read_only() {
+    let ctx = Ctx::new().await;
+    let org = seed_org(&ctx.pool, "acme").await;
+    let arr = seed_arr(&ctx.pool, org, "bolero").await;
+    let voice = seed_voice(&ctx.pool, arr, "flute-1").await;
+    let arch = seed_user(&ctx.pool, org, "arch", Some("archivist")).await;
+    let source = "/orgs/acme/arrangements/bolero/voices/flute-1/part.pdf";
+    let put = request("PUT", source, &basic(&arch), b"%PDF x".to_vec());
+    assert!(send(&ctx.app, put).await.0.is_success());
+    let book = seed_collection(&ctx.pool, org, "marches").await;
+    let item = seed_item(&ctx.pool, book, arr, 1).await;
+    seed_part_assignment(&ctx.pool, item, voice, arch.id).await;
+
+    let file = "/my-parts/acme/marches/001-bolero.pdf";
+    let library = "http://localhost/users/arch/library/x.pdf";
+    for (method, uri, destination) in [
+        ("PUT", file, None),
+        ("PUT", "/my-parts/acme/marches/new.pdf", None),
+        ("DELETE", file, None),
+        ("DELETE", "/my-parts/acme/marches", None),
+        ("DELETE", "/my-parts", None),
+        ("MKCOL", "/my-parts/acme/new", None),
+        ("MOVE", file, Some(library)),
+        ("COPY", file, Some(library)),
+        (
+            "COPY",
+            source,
+            Some("http://localhost/my-parts/acme/marches/001-bolero.pdf"),
+        ),
+    ] {
+        let body = if method == "PUT" {
+            b"%PDF y".to_vec()
+        } else {
+            vec![]
+        };
+        let mut req = request(method, uri, &basic(&arch), body);
+        if let Some(to) = destination {
+            req.headers_mut().insert("destination", to.parse().unwrap());
+        }
+        let (status, _) = send(&ctx.app, req).await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    let (status, body) = send(&ctx.app, request("GET", file, &basic(&arch), vec![])).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(body, b"%PDF x");
+}
+
+/// One assigned part, `/my-parts/acme/marches/001-bolero.pdf`; returns the
+/// archivist, the player, the item and the arrangement.
+async fn seed_my_part(ctx: &Ctx) -> (SeededUser, SeededUser, Uuid, Uuid) {
+    let org = seed_org(&ctx.pool, "acme").await;
+    let arr = seed_arr(&ctx.pool, org, "bolero").await;
+    let voice = seed_voice(&ctx.pool, arr, "flute-1").await;
+    let arch = seed_user(&ctx.pool, org, "arch", Some("archivist")).await;
+    let anna = seed_user(&ctx.pool, org, "anna", Some("musician")).await;
+    let uri = "/orgs/acme/arrangements/bolero/voices/flute-1/part.pdf";
+    let put = request("PUT", uri, &basic(&arch), b"%PDF flute 1".to_vec());
+    assert!(send(&ctx.app, put).await.0.is_success());
+    let book = seed_collection(&ctx.pool, org, "marches").await;
+    let item = seed_item(&ctx.pool, book, arr, 1).await;
+    seed_part_assignment(&ctx.pool, item, voice, anna.id).await;
+    (arch, anna, item, arr)
+}
+
+/// PR #141 review: a listing that failed half-way must not look like an empty
+/// directory, or a mirroring sync client deletes the player's music.
+#[tokio::test]
+async fn a_listing_that_fails_is_an_error_not_an_empty_directory() {
+    let ctx = Ctx::new().await;
+    let (_, anna, ..) = seed_my_part(&ctx).await;
+    let outage = lied::routes::build_router(test_state(
+        ctx.pool.clone(),
+        "http://127.0.0.1:1".to_string(),
+        ctx.bucket.clone(),
+        50,
+        1024,
+    ));
+    for uri in ["/my-parts/acme/marches", "/users/anna/library"] {
+        assert_eq!(propfind_body(&ctx, uri, &anna).await.0, 207, "{uri}");
+        let mut req = request("PROPFIND", uri, &basic(&anna), vec![]);
+        req.headers_mut().insert("depth", "1".parse().unwrap());
+        let (status, _) = send(&outage, req).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "{uri}"
+        );
+    }
+}
+
+/// PR #141 review: the roots answer with a trailing slash too, as clients are
+/// given them.
+#[tokio::test]
+async fn the_roots_answer_with_a_trailing_slash() {
+    let ctx = Ctx::new().await;
+    let (_, anna, ..) = seed_my_part(&ctx).await;
+    for (uri, child) in [
+        ("/orgs/", "acme"),
+        ("/my-parts/", "acme"),
+        ("/users/", "anna"),
+    ] {
+        assert_eq!(listed(&ctx, uri, &anna).await, [child], "{uri}");
+    }
+}
+
+async fn last_modified(
+    ctx: &Ctx,
+    uri: &str,
+    user: &SeededUser,
+) -> chrono::DateTime<chrono::FixedOffset> {
+    let head = request("HEAD", uri, &basic(user), vec![]);
+    let response = ctx.app.clone().oneshot(head).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let value = response.headers()["last-modified"].to_str().unwrap();
+    chrono::DateTime::parse_from_rfc2822(value).unwrap()
+}
+
+/// PR #141 review: moved to another voice, a player finds another file under
+/// the same name. It counts as newer even if it was uploaded earlier, or a
+/// client that only fetches newer files keeps the wrong part.
+#[tokio::test]
+async fn a_part_moved_to_another_voice_counts_as_changed() {
+    let ctx = Ctx::new().await;
+    let (arch, anna, item, arr) = seed_my_part(&ctx).await;
+    let second = seed_voice(&ctx.pool, arr, "flute-2").await;
+    let uri = "/orgs/acme/arrangements/bolero/voices/flute-2/part.pdf";
+    let put = request("PUT", uri, &basic(&arch), b"%PDF flute 2".to_vec());
+    assert!(send(&ctx.app, put).await.0.is_success());
+
+    sqlx::query("DELETE FROM part_assignment")
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    seed_part_assignment(&ctx.pool, item, second, anna.id).await;
+    // As if the assignment were made a day after both uploads.
+    let assigned: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE part_assignment SET created_at = date_trunc('second', now()) + interval '1 day'
+         RETURNING created_at",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+
+    let file = "/my-parts/acme/marches/001-bolero.pdf";
+    let get = request("GET", file, &basic(&anna), vec![]);
+    assert_eq!(send(&ctx.app, get).await.1, b"%PDF flute 2");
+    assert_eq!(last_modified(&ctx, file, &anna).await, assigned);
+}
+
+/// PR #141 review: a part whose upload is still running has a row but no
+/// object. It is left out, not offered as an empty PDF.
+#[tokio::test]
+async fn a_part_without_stored_content_is_left_out() {
+    let ctx = Ctx::new().await;
+    let (_, anna, ..) = seed_my_part(&ctx).await;
+    let key = domain::file::derived_key("acme", "bolero", Some("flute-1"), "part", "pdf");
+    ctx.s3
+        .delete_object()
+        .bucket(&ctx.bucket)
+        .key(&key)
+        .send()
+        .await
+        .unwrap();
+    let dir = "/my-parts/acme/marches";
+    assert!(listed(&ctx, dir, &anna).await.is_empty());
+    assert_eq!(
+        get_status(&ctx, &format!("{dir}/001-bolero.pdf"), &anna).await,
+        404
+    );
+}

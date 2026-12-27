@@ -1,17 +1,19 @@
 //! WebDAV path ↔ entity-tree resolution.
 //!
-//! Parses a request path under the two WebDAV trees into a [`ResolvedPath`]
+//! Parses a request path under the WebDAV trees into a [`ResolvedPath`]
 //! naming its position in the Lied entity model (docs/design.md "WebDAV layout").
 //! This is pure structural parsing — it does not touch the database, so slugs
 //! here are *candidate* slugs that the filesystem layer still resolves to live
 //! rows (and applies soft-delete / per-role visibility to).
 //!
-//! Three trees:
+//! Four trees:
 //! - `/orgs/<org>/arrangements/<arr>/{score,voices/<voice>/{<file>,annotations/<user>/<file>}}`
 //! - `/orgs/<org>/collections/<coll>/<label>-<arr>/{score,voices/<voice>/<file>}` —
 //!   a read-only computed view assembled from `CollectionItem`s +
 //!   `PartAssignment`s (issue #10). No annotations subtree here: annotations
 //!   are addressed via the arrangements tree only.
+//! - `/my-parts/<org>/<coll>/<file>` — a read-only computed view of the
+//!   caller's own assigned parts, flat (issue #140).
 //! - `/users/<user>/library/<rel…>` (private, files-by-convention, no `File` rows)
 
 /// The structural keyword segments that are part of the fixed tree shape rather
@@ -22,6 +24,8 @@ const SCORE: &str = "score";
 const VOICES: &str = "voices";
 const ANNOTATIONS: &str = "annotations";
 const LIBRARY: &str = "library";
+/// The root segment of the flat view of the caller's own parts.
+pub const MY_PARTS: &str = "my-parts";
 
 /// Split a collections item directory segment (`<label>-<arrangement-slug>`,
 /// e.g. `007-bolero` or `012a-la-mer`) into `(label, arrangement_slug)`.
@@ -47,7 +51,7 @@ fn split_item_segment(seg: &str) -> Option<(String, &str)> {
 /// reports which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedPath {
-    /// `/` — synthetic root listing `orgs` and `users`.
+    /// `/` — synthetic root listing `orgs`, `my-parts` and `users`.
     Root,
 
     // ── org tree ────────────────────────────────────────────────────────────
@@ -157,6 +161,21 @@ pub enum ResolvedPath {
         label: String,
         arr_slug: String,
         voice: String,
+        file: String,
+    },
+
+    // ── my parts (read-only computed view, issue #140) ──────────────────────
+    /// `/my-parts`
+    MyPartsRoot,
+    /// `/my-parts/<org>`
+    MyPartsOrg { org: String },
+    /// `/my-parts/<org>/<coll>`
+    MyPartsCollection { org: String, coll: String },
+    /// `/my-parts/<org>/<coll>/<file>` — the name is computed from the item,
+    /// so the filesystem layer looks it up among the caller's part files.
+    MyPartsFile {
+        org: String,
+        coll: String,
         file: String,
     },
 
@@ -334,6 +353,20 @@ impl ResolvedPath {
                 })
             }
 
+            [MY_PARTS] => Some(MyPartsRoot),
+            [MY_PARTS, org] => Some(MyPartsOrg {
+                org: (*org).to_string(),
+            }),
+            [MY_PARTS, org, coll] => Some(MyPartsCollection {
+                org: (*org).to_string(),
+                coll: (*coll).to_string(),
+            }),
+            [MY_PARTS, org, coll, file] => Some(MyPartsFile {
+                org: (*org).to_string(),
+                coll: (*coll).to_string(),
+                file: (*file).to_string(),
+            }),
+
             ["users"] => Some(UsersRoot),
             ["users", user] => Some(UserHome {
                 user: (*user).to_string(),
@@ -373,6 +406,9 @@ impl ResolvedPath {
                 | CollectionScoreDir { .. }
                 | CollectionVoicesDir { .. }
                 | CollectionVoice { .. }
+                | MyPartsRoot
+                | MyPartsOrg { .. }
+                | MyPartsCollection { .. }
                 | UsersRoot
                 | UserHome { .. }
                 | LibraryRoot { .. }
@@ -396,6 +432,24 @@ mod tests {
 
     fn p(s: &str) -> Option<ResolvedPath> {
         ResolvedPath::parse(s)
+    }
+
+    #[test]
+    fn my_parts_is_flat() {
+        assert_eq!(p("/my-parts/"), Some(MyPartsRoot));
+        assert_eq!(p("/my-parts/acme"), Some(MyPartsOrg { org: "acme".into() }));
+        let file = p("/my-parts/acme/marches/007-bolero.pdf");
+        assert_eq!(
+            file,
+            Some(MyPartsFile {
+                org: "acme".into(),
+                coll: "marches".into(),
+                file: "007-bolero.pdf".into()
+            })
+        );
+        assert!(!file.unwrap().is_collection());
+        assert!(p("/my-parts/acme/marches").unwrap().is_collection());
+        assert_eq!(p("/my-parts/acme/marches/007-bolero.pdf/x"), None);
     }
 
     #[test]

@@ -216,7 +216,7 @@ flowchart LR
         api["Scripts, the future app,<br>the MCP server"]
     end
     subgraph lied["Lied (Rust + axum, one binary)"]
-        dav["WebDAV<br>/orgs/…, /users/…/library"]
+        dav["WebDAV<br>/orgs/…, /my-parts/…, /users/…/library"]
         admin["Console<br>/admin (HTML)"]
         v1["REST API<br>/v1 (JSON)"]
         domain["domain/*<br>rules + SQL"]
@@ -327,7 +327,7 @@ content type:
 |---|---|---|
 | `/admin/...` | HTML fragments (HTMX console) | session cookie + CSRF token |
 | `/v1/...` | JSON | session cookie (+ CSRF token on writes) *or* bearer token |
-| `/orgs/...`, `/users/.../library/...` | WebDAV | app password |
+| `/orgs/...`, `/my-parts/...`, `/users/.../library/...` | WebDAV | app password |
 | `/healthz`, `/readyz`, `/metrics` | operators | nothing (see *Health, readiness, metrics*) |
 
 JSON is served under **`/v1` from day 1**; `/admin` is unversioned.
@@ -724,6 +724,11 @@ Canonical directory tree (also the public contract for external tools mounting t
             <label>-<arrangement-slug>/        from CollectionItems + PartAssignments
                 ...                            (label zero-padded to number_width: 007-, 012a-)
 
+/my-parts/                              ← read-only computed view: the caller's own parts, flat
+    <org-slug>/
+        <collection-slug>/
+            <label>-<arrangement-slug>.<ext>
+
 /users/<user-slug>/
     library/                                ← personal/private files (solo practice)
 ```
@@ -762,6 +767,14 @@ sees the archivist's tree, but can change nothing in it.
   - `musician` sees only the files for voices where they have a `PartAssignment` on that `CollectionItem`. The full score is invisible. In an org that opened its archive to musicians (`musicians_read_archive`), a musician sees what staff see, read-only.
   - Guests (PartAssignment without Membership) get the musician's view scoped to their assigned voice(s).
   - The same files are reachable under `/orgs/<org>/arrangements/...` with the same per-role filtering; the collections subtree is the "what's in this concert, in order" view, not a separate permission domain.
+- **`/my-parts/` is what a player's device syncs** (#140). The collections tree is for browsing: a piece is four steps down, too many when the conductor calls a number, and staff who also play would sync the whole band's parts.
+  - **Own live part assignments only, whatever the role.** Staff, system admins, musicians and guests all get exactly what they play, by the liveness rule of `domain::access` (the set `GET /v1/me/parts` lists). Everything else, existing or not, is "not found". Access elsewhere does not change.
+  - **One address for everyone:** `/my-parts/` needs no organization slug.
+  - **Flat, one file per part**, named `<label>-<arrangement-slug>.<ext>` with the label padded as in the collections tree, so sorting by name gives the running order.
+  - **Clashes:** several files of one type for a piece all get the voice slug (`012-bolero-flute-1.pdf`); if a voice has more than one, all get voice and file name (`012-bolero-flute-1_solo.pdf`). The form depends on the set of files, never on listing order, because a sync client goes by the name.
+  - **What a sync client goes by:** a file's modification time is the latest of its object's, its row's and the assignment's, so a move to another voice shows as a change even if that part's file is older. A part whose upload is still running is left out rather than shown empty.
+  - **Computed and read-only:** no copies in storage, every write is 403. A relabelled or renumbered piece changes its file name, so a sync client downloads it again.
+- **A listing is complete or it is an error** (#140). A directory that cannot be read (database or storage failure) fails the whole PROPFIND with a 500, in every tree. dav-server would leave its children out of a successful 207, and a mirroring sync client would delete them on the device.
 - **PROPFIND scope at the arrangements root.** A `musician` (or guest/substitute) listing `/orgs/<org>/arrangements/` sees **only arrangements where they hold at least one `PartAssignment`** — unassigned arrangements are simply absent, not shown as empty/403 placeholders. Staff roles (`owner`/`archivist`/`conductor`) see all, and so do musicians of an org that opened its archive to them (`musicians_read_archive`, #119). Rationale: showing every title with locked subdirs would leak the org's full repertoire and naming to guests and clutter a mounted tablet view with hundreds of inaccessible folders; discoverability of "what the org owns" belongs in the admin UI, not the filesystem view. Consistent with the collections-subtree filtering above.
 - **PROPFIND scope at `/orgs`.** The root lists only the orgs the caller reaches: a membership, a live part assignment, or system admin (every org), the same rule as `GET /v1/orgs` (#124). A system admin is owner-equivalent inside each, for reads and writes.
 - **A voice's `annotations/` folder** appears only to a caller who may reach that voice's personal annotations: staff on every voice, anyone else on a voice they play (*Annotations & distribution state*, #124). An open-archive musician sees the voice's files without it.
@@ -1476,7 +1489,7 @@ Concretizes the Architecture section. The backend is Rust + axum, the admin UI i
 - **`axum`** — web framework. All HTTP routing for REST + HTMX endpoints.
 - **`sqlx`** (`postgres` feature) — async DB driver with compile-time-checked SQL against a real database. SQL is hand-written; no ORM. **Offline mode**: `.sqlx/` (the prepared-query cache produced by `cargo sqlx prepare`) is committed to the repo; `SQLX_OFFLINE=true` is set in CI and in the Docker builder stage so builds are hermetic and need no DB. A CI gate runs `cargo sqlx prepare --check` against the dev DB to catch out-of-sync caches.
 - **`sqlx-cli`** — migrations as plain `.sql` files in `/migrations`, embedded in the binary at build time (`lied::state::MIGRATOR`; `lied/build.rs` rebuilds when one is added) and **applied on startup** by `AppState::connect`, before the server listens or `create-admin` runs (issue #87). sqlx's advisory lock makes concurrent starts safe; a database carrying a migration the binary doesn't know, or an edited one, fails startup. `just migrate` (sqlx-cli) remains for development.
-- **`dav-server`** — WebDAV crate; mounted under `/orgs/...` and `/users/<user>/library/...`.
+- **`dav-server`** — WebDAV crate; mounted under `/orgs/...`, `/my-parts/...` and `/users/<user>/library/...`.
 - **`aws-sdk-s3`** — official AWS SDK; speaks to any S3-compatible store. Startup creates `LIED_S3_BUCKET` if `HeadBucket` says it is missing (issue #91) and leaves an existing one alone, then turns versioning on and sets the version-retention lifecycle rule (#59); storage unreachable at boot is logged, not fatal (`/readyz` reports it).
 - **RustFS** — the object store the compose stack and the integration tests run, pinned to an exact `1.0.x` tag (#59). Chosen for: Apache-2.0, bucket versioning and lifecycle rules (both checked by `startup_turns_versioning_on_and_sets_the_version_retention`), pinnable releases, and a single-container setup. It replaced a Chainguard build of MinIO that could not be pinned after the upstream MinIO images were withdrawn. Silo (the pgsty fork of MinIO, AGPL-3.0) was the alternative: a longer-proven storage engine but a single-organisation fork; with no installs to migrate, RustFS was preferred. Because Lied speaks plain S3, switching later means copying the bucket once and changing the image.
 - **`argon2`** — password hashing for local accounts.
@@ -1539,6 +1552,7 @@ This is the phase-1 cut as shipped; phase 2 has since replaced the ILIKE search 
 **WebDAV**
 - `/orgs/<org-slug>/arrangements/...` — read-write for archivists, read for assigned musicians.
 - `/orgs/<org-slug>/collections/...` — read-only computed view.
+- `/my-parts/...` — read-only computed view of the caller's own parts, flat (#140, after phase 2).
 - `/users/<user-slug>/library/` — private personal area.
 
 **Search** — basic listing + ILIKE filter on `Arrangement.title` and `Work.composer` (via the optional Work join). No FTS, no `pg_trgm`, no tag-based search yet.
