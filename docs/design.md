@@ -162,6 +162,9 @@ Often the same person, but the roles are separable. Bridges artistic vision and 
 19. Manage parts for two instruments under one musician identity
 20. Handle multiple editions or versions of the same piece; track which is in active use
 
+### Rehearsal
+21. Follow a rehearsal, of the ensemble or a section: open the piece the conductor names, in any order, and take over an absent player's part (reader app, see [app-design.md](app-design.md); not yet built)
+
 ## Out of scope (product boundary)
 
 This is the product's outer boundary — distinct from the *deferral* lists in the Phase cuts below (those features are planned and the data model already accommodates them). The items here are things Lied deliberately does **not** try to be, possibly ever. Each has a mature tool that does it better; Lied integrates via open formats rather than competing.
