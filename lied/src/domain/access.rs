@@ -481,6 +481,7 @@ pub struct Part {
     pub organization_id: Uuid,
     pub organization_name: String,
     pub organization_slug: String,
+    pub organization_accent_color: Option<String>,
     pub collection_id: Uuid,
     pub collection_name: String,
     pub collection_type: crate::domain::collection::CollectionType,
@@ -533,6 +534,7 @@ const LIVE_PARTS: &str = r#"
     SELECT
         pa.id AS assignment_id, pa.notified_at, pa.acknowledged_at,
         o.id AS organization_id, o.name AS organization_name, o.slug AS organization_slug,
+        o.accent_color AS organization_accent_color,
         c.id AS collection_id, c.name AS collection_name, c.type AS collection_type,
         ci.id AS item_id, ci.position AS item_position, ci.label AS item_label,
         a.id AS arrangement_id, a.title AS arrangement_title,
@@ -626,6 +628,7 @@ pub async fn list_parts(
                 organization_id: row.try_get("organization_id")?,
                 organization_name: row.try_get("organization_name")?,
                 organization_slug: row.try_get("organization_slug")?,
+                organization_accent_color: row.try_get("organization_accent_color")?,
                 collection_id: row.try_get("collection_id")?,
                 collection_name: row.try_get("collection_name")?,
                 collection_type: row.try_get("collection_type")?,

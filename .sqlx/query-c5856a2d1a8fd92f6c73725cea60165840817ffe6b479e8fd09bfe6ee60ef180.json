@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, name, slug, musicians_read_archive,\n            created_at as \"created_at: DateTime<Utc>\",\n            updated_at as \"updated_at: DateTime<Utc>\",\n            created_by\n        FROM organization\n        WHERE id = $1\n        ",
+  "query": "\n        SELECT\n            id, name, slug, musicians_read_archive, accent_color,\n            created_at as \"created_at: DateTime<Utc>\",\n            updated_at as \"updated_at: DateTime<Utc>\",\n            created_by\n        FROM organization\n        WHERE id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -25,16 +25,21 @@
       },
       {
         "ordinal": 4,
+        "name": "accent_color",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
         "name": "created_at: DateTime<Utc>",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "updated_at: DateTime<Utc>",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "created_by",
         "type_info": "Uuid"
       }
@@ -49,10 +54,11 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "4b994019d272c89345af5bd6902828682f94ccafb4395b46dc592bdc5e24893f"
+  "hash": "c5856a2d1a8fd92f6c73725cea60165840817ffe6b479e8fd09bfe6ee60ef180"
 }

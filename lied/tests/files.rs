@@ -1459,6 +1459,7 @@ async fn the_revision_changes_with_anything_in_the_list() {
     for change in [
         "UPDATE collection_item SET label = '7a'",
         "UPDATE arrangement SET title = 'Boléro'",
+        "UPDATE organization SET accent_color = '#112233'",
         "UPDATE part_assignment SET acknowledged_at = now()",
         "UPDATE voice SET deleted_at = now()",
     ] {
@@ -1709,6 +1710,62 @@ async fn a_musician_reads_assigned_parts_unless_the_owner_opens_the_archive() {
     let (_, page) = get_json(&ctx, &list, &anna).await;
     assert_eq!(total(&page), 1, "{page}");
     assert_eq!(status_of(&ctx, get_request(&f, &anna)).await, 403);
+}
+
+/// #168: the owner chooses the app's color, and it reaches the player's device
+/// with the parts, which is all a device can read.
+#[tokio::test]
+async fn the_owners_color_reaches_the_players() {
+    let ctx = Ctx::new(200 * 1024 * 1024).await;
+    let p = seed_part_with_files(&ctx).await;
+    let (_, owner) = seed_member(&ctx.state, p.org, "olga", membership::Role::Owner).await;
+    let color = |value: serde_json::Value| serde_json::json!({ "accentColor": value });
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    assert_eq!(
+        page["items"][0]["organization"]["accentColor"],
+        serde_json::Value::Null,
+        "none at first: {page}"
+    );
+
+    for wrong in ["red", "#12345", "#12345g", ""] {
+        assert_eq!(
+            patch_org(&ctx, &owner, p.org, color(wrong.into())).await,
+            400,
+            "{wrong}"
+        );
+    }
+    let blue = color("#1A5FB4".into());
+    assert_eq!(
+        patch_org(&ctx, &p.archivist, p.org, blue.clone()).await,
+        403
+    );
+    assert_eq!(patch_org(&ctx, &owner, p.org, blue).await, 200);
+    let (_, page) = my_parts(&ctx, &p.anna, "").await;
+    assert_eq!(page["items"][0]["organization"]["accentColor"], "#1a5fb4");
+
+    // Another setting leaves it alone, and only what changed is audited.
+    let open = serde_json::json!({ "musiciansReadArchive": true });
+    assert_eq!(patch_org(&ctx, &owner, p.org, open).await, 200);
+    let (_, org) = get_json(&ctx, &format!("/v1/orgs/{}", p.org), &owner).await;
+    assert_eq!(org["accentColor"], "#1a5fb4", "{org}");
+    let details: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM audit_log WHERE action = 'organization.settings_change'
+         ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        details["after"],
+        serde_json::json!({ "musiciansReadArchive": true }),
+        "{details}"
+    );
+
+    // Null goes back to Lied's own.
+    let none = color(serde_json::Value::Null);
+    assert_eq!(patch_org(&ctx, &owner, p.org, none).await, 200);
+    let (_, org) = get_json(&ctx, &format!("/v1/orgs/{}", p.org), &owner).await;
+    assert_eq!(org["accentColor"], serde_json::Value::Null, "{org}");
 }
 
 /// Only the owner (or a system admin) opens or closes the archive; every

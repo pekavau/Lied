@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/generated/texts.dart';
 import '../finding/search.dart';
 import '../library/library_controller.dart';
-import '../theme.dart';
+import '../looks/looks.dart';
 import 'pdf.dart';
 import 'places.dart';
 import 'reading_state.dart';
@@ -261,8 +261,11 @@ class _PlayingScreenState extends State<PlayingScreen> {
       if (!didPop) _close();
     },
     // Paper is white, in the dark as well.
-    child: Theme(
-      data: liedTheme(Brightness.light),
+    child: BandColors(
+      part: widget.controller.library.parts
+          .where((part) => part.collectionId == widget.collectionId)
+          .firstOrNull,
+      brightness: Brightness.light,
       child: Scaffold(
         backgroundColor: Colors.white,
         body: switch (_sheets) {

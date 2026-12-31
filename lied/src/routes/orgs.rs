@@ -32,7 +32,7 @@ use crate::routes::openapi::{
     CommonErrors, Conflict409, Forbidden403, JsonBodyErrors, NotFound404, PreconditionErrors,
     Validation400,
 };
-use crate::routes::patch::reject_blank;
+use crate::routes::patch::{changed_fields, present_or_null, reject_blank};
 use crate::routes::RequestId;
 // Problem Details on a bad parameter (issue #66); see `routes::params`.
 use crate::routes::params::{ApiListQuery, ApiPath as Path};
@@ -87,6 +87,10 @@ pub(crate) struct OrganizationResponse {
     /// read-only), not only their assigned parts (#119). Off by default; the
     /// owner sets it.
     pub musicians_read_archive: bool,
+    /// The reader app's color for this organization (`#8b4a78`); `null` is
+    /// Lied's own. The owner sets it; a musician can choose another one on
+    /// their device.
+    pub accent_color: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub created_by: Option<Uuid>,
@@ -99,6 +103,7 @@ impl From<organization::Organization> for OrganizationResponse {
             name: o.name,
             slug: o.slug,
             musicians_read_archive: o.musicians_read_archive,
+            accent_color: o.accent_color,
             created_at: o.created_at,
             updated_at: o.updated_at,
             created_by: o.created_by,
@@ -124,6 +129,11 @@ struct UpdateOrgRequest {
     /// Open the whole archive to musicians, read-only (owner or system admin;
     /// #119).
     musicians_read_archive: Option<bool>,
+    /// The reader app's color, `#` and six hex digits; `null` goes back to
+    /// Lied's own (owner or system admin; #168).
+    #[serde(default, deserialize_with = "present_or_null")]
+    #[schema(value_type = Option<String>, pattern = "^#[0-9a-fA-F]{6}$")]
+    accent_color: Option<Option<String>>,
 }
 
 /// An organization by id, or `404`.
@@ -371,10 +381,23 @@ async fn update_org(
 
     reject_blank("name", body.name.as_deref())?;
     let name = body.name.filter(|name| *name != current.name);
-    let musicians_read_archive = body
-        .musicians_read_archive
-        .filter(|value| *value != current.musicians_read_archive);
-    if name.is_none() && musicians_read_archive.is_none() {
+    let before = current.settings();
+    let settings = organization::OrgSettings {
+        musicians_read_archive: body
+            .musicians_read_archive
+            .unwrap_or(before.musicians_read_archive),
+        accent_color: match body.accent_color {
+            None => before.accent_color.clone(),
+            Some(None) => None,
+            Some(Some(color)) => Some(organization::parse_color(&color).ok_or_else(|| {
+                AppError::field(
+                    "accentColor",
+                    "accentColor must be # and six hex digits, such as #8b4a78",
+                )
+            })?),
+        },
+    };
+    if name.is_none() && settings == before {
         let updated_at = current.updated_at;
         return Ok(etag_response(
             OrganizationResponse::from(current),
@@ -410,12 +433,12 @@ async fn update_org(
         .await;
         updated = row;
     }
-    if let Some(value) = musicians_read_archive {
-        let Some(row) = organization::set_musicians_read_archive(
+    if settings != before {
+        let Some(row) = organization::update_settings(
             &state.db,
             id,
             Some(listing::version_of(updated.updated_at)),
-            value,
+            &settings,
         )
         .await?
         else {
@@ -432,8 +455,8 @@ async fn update_org(
     ))
 }
 
-/// Audit an org-settings change (#119), the same event from `/v1` and the
-/// console: who opened or closed the archive to musicians, and when.
+/// Audit an org-settings change (#119, #168), the same event from `/v1` and the
+/// console: who opened or closed the archive to musicians, say, and when.
 pub(crate) async fn audit_settings_change(
     state: &AppState,
     ctx: &AuditContext,
@@ -446,10 +469,7 @@ pub(crate) async fn audit_settings_change(
         "organization.settings_change",
         "organization",
         Some(after.id),
-        serde_json::json!({
-            "before": { "musiciansReadArchive": before.musicians_read_archive },
-            "after": { "musiciansReadArchive": after.musicians_read_archive },
-        }),
+        changed_fields(&before.settings(), &after.settings()),
     )
     .await;
 }

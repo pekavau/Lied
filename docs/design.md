@@ -278,7 +278,7 @@ tree, `/healthz`, `/readyz`, `/metrics`, serves operators.
   - **One rule for both surfaces:** `domain::access` (`assigned_voice`, `assigned_arrangement`, `assigned_collection`, `assigned_item`, `assigned_tag`) decides it for WebDAV and `/v1` alike (#99, #123).
   - **What a guest reads on `/v1`** (no membership, a live assignment): the assigned voice (`GET …/voices/{voiceId}`), its file list and its files (download with `Range`), and the arrangement as a **summary** (`GET …/arrangements/{arrangementId}`): the same response, with the licensing and purchase fields (`publisher`, `purchaseDate`, `licenseNotes`, `copyCountAllowed`) `null`. Not the other voices, the full score, any list of the org (arrangements, voices, members, collections), global annotations, or any write.
   - **A refusal is `403`**, whether or not the target exists, as it is for every non-member: a guest learns nothing about the org's other repertoire (the same principle as the WebDAV PROPFIND scope).
-  - **Finding the parts:** `GET /v1/me/parts` (#98) lists the caller's live assignments across every organization, members' and guests' alike, each with the organization, collection, piece and voice to open. It uses the same liveness as `domain::access`, so every listed part opens. Paginated; sorts `organization` (default), `collection`, `position`, `notifiedAt`, `acknowledgedAt`; filters `organizationId`, `collectionId`, `acknowledged`.
+  - **Finding the parts:** `GET /v1/me/parts` (#98) lists the caller's live assignments across every organization, members' and guests' alike, each with the organization (and its colour, #168), collection, piece and voice to open. It uses the same liveness as `domain::access`, so every listed part opens. Paginated; sorts `organization` (default), `collection`, `position`, `notifiedAt`, `acknowledgedAt`; filters `organizationId`, `collectionId`, `acknowledged`.
     - **It is also the sync list** (#146): each part carries its voice's live files with id, name, format, MIME type and size, so a client needs no request per part.
     - **A file's id stands for its content.** Every upload, replacement and restore makes a new `File` row, so a client fetches the ids it does not have and needs no other change marker. Renumbering or renaming a piece changes no file.
     - **`size` is `null` until the content is stored completely.** A replacement's row is live before its bytes land, and until then a download returns the replaced file. A client skips such a file and keeps what it has. An empty file has no size either: some WebDAV clients create one before they send the content.
@@ -289,7 +289,7 @@ tree, `/healthz`, `/readyz`, `/metrics`, serves operators.
 - **Staff** (`owner`, `archivist`, `conductor`) enter their org's workspace; each screen follows the permission matrix, so a conductor builds collections, assigns parts and writes global annotations but sees arrangement, voice and file data read-only.
 - A **principal** (a `musician` with `is_principal`) enters for the **section-coverage screen only**, read-only and scoped to their own section. This is the view the principal flag already grants, not a new permission; the mobile-first version belongs to the phase-3 client.
 - **Every logged-in user**, a plain musician included, reaches the home page and **App passwords** (`/admin/app-passwords`) for their own WebDAV credentials (#88). That grants nothing; it issues the credential WebDAV already requires.
-- The **owner** (or a system admin) also gets **Settings**, the org settings screen (today: opening the archive to musicians, #119).
+- The **owner** (or a system admin) also gets **Settings**, the org settings screen (opening the archive to musicians, #119; the reader app's colour, #168).
 - A plain musician has no workspace: their interface is WebDAV.
 
 ### Permission matrix
@@ -312,11 +312,12 @@ tree, `/healthz`, `/readyz`, `/metrics`, serves operators.
 | Read licensing & purchase fields | ✓ | ✓ | ✓ | |
 | Personal annotations: write own, read others' | any voice | any voice | any voice | assigned voices |
 
-"Org settings" today is one setting: `musicians_read_archive`, which opens the
-whole archive to musicians, read-only (#119; console *Settings*, or
-`PATCH /v1/orgs/{orgId}` with `musiciansReadArchive`; audited as
-`organization.settings_change`). Both surfaces check the same predicate,
-`Role::can_change_org_settings`. Renaming an org stays a system-admin
+There are two org settings today: `musicians_read_archive`, which opens the
+whole archive to musicians, read-only (#119), and `accent_color`, the reader
+app's colour (#168). The owner sets them in the console's *Settings*, or with
+`PATCH /v1/orgs/{orgId}` (`musiciansReadArchive`, `accentColor`); both are
+audited as `organization.settings_change`. Both surfaces check the same
+predicate, `Role::can_change_org_settings`. Renaming an org stays a system-admin
 operation.
 
 A **guest** (a part assignment without membership) has two rows: read assigned parts, under *Auth & access*, and personal annotations on those voices, like a musician (#124).
@@ -1027,6 +1028,7 @@ An orchestra or ensemble.
 | `name` | text | |
 | `slug` | text | Immutable, unique on the instance. |
 | `musicians_read_archive` | boolean | Default `false`. When `true`, every `musician` reads the whole archive, read-only, instead of only their assigned parts (#119; see *Auth & access*). Owner-only. |
+| `accent_color` | text, nullable | The reader app's colour for the org, `#rrggbb` in lowercase (CHECK); null is Lied's own (#168). Reaches the app in `GET /v1/me/parts`. A musician can choose another one on their device, which the server does not know. Owner-only. |
 
 Audit fields. No `deleted_at`: deleting an org is an admin-only **hard**
 delete, because the cascade is large and undelete would be messy. It runs in

@@ -39,5 +39,18 @@
   "clear": "Löschen",
   "deleteDigit": "Letzte Ziffer löschen",
   "searchTitle": "Titel",
-  "nothingFound": "Nichts gefunden"
+  "nothingFound": "Nichts gefunden",
+  "looksTitle": "Aussehen",
+  "modeDevice": "Hell oder dunkel wie das Gerät",
+  "modeLight": "Hell",
+  "modeDark": "Dunkel",
+  "colorOfBand": "Farbe der Kapelle",
+  "colorRose": "Altrosa",
+  "colorRed": "Rot",
+  "colorOrange": "Orange",
+  "colorGreen": "Grün",
+  "colorTeal": "Petrol",
+  "colorBlue": "Blau",
+  "colorViolet": "Violett",
+  "colorGrey": "Grau"
 }

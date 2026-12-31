@@ -1,11 +1,12 @@
 //! `/admin/orgs/{org}/settings` — the owner's org settings (#119).
 //!
-//! One setting so far: whether musicians read the whole archive (every
+//! Two settings: whether musicians read the whole archive (every
 //! arrangement, voice and full score, read-only) or only their assigned
-//! parts. Whether that is wanted depends on the ensemble, so it is the
-//! owner's decision ("Org settings" in the permission matrix; a system admin
-//! is owner-equivalent). The same change is `PATCH /v1/orgs/{orgId}` with
-//! `musiciansReadArchive`, audited as the same event.
+//! parts, and the reader app's colour (#168). Both depend on the ensemble, so
+//! they are the owner's decision ("Org settings" in the permission matrix; a
+//! system admin is owner-equivalent). The same change is
+//! `PATCH /v1/orgs/{orgId}` with `musiciansReadArchive` and `accentColor`,
+//! audited as the same event.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -69,6 +70,23 @@ async fn settings_page(
                     "only their assigned parts."
                 }
             }
+            fieldset {
+                legend { "Color of the app" }
+                label {
+                    input type="checkbox" name="own_color" value="on"
+                        checked[org.accent_color.is_some()];
+                    " A color of our own"
+                }
+                " "
+                input type="color" name="accent_color" aria-label="Color"
+                    value=(org.accent_color.as_deref()
+                        .unwrap_or(organization::DEFAULT_ACCENT_COLOR));
+                p class="muted" {
+                    "For buttons and links in the reader app. Without it, the app has "
+                    "Lied's color. Every musician can choose another one on their "
+                    "device."
+                }
+            }
             button type="submit" { "Save" }
         }
     };
@@ -80,6 +98,10 @@ struct SettingsForm {
     expected_version: Option<String>,
     /// Present (`on`) when the box is ticked; browsers omit an unticked one.
     musicians_read_archive: Option<String>,
+    /// Present when the org has a colour of its own; a colour field always
+    /// sends a value, so it cannot say "none" itself.
+    own_color: Option<String>,
+    accent_color: Option<String>,
 }
 
 async fn update_settings(
@@ -101,15 +123,38 @@ async fn update_settings(
     if check_if_match(form.expected_version.as_deref(), current.updated_at).is_err() {
         return console::precondition_page(&ctx, Section::Settings, "setting", &back);
     }
-    let value = form.musicians_read_archive.is_some();
-    if value == current.musicians_read_archive {
+    // A colour picked where there was none counts without the box, which is
+    // easily forgotten.
+    let picked =
+        |color: &str| current.accent_color.is_none() && color != organization::DEFAULT_ACCENT_COLOR;
+    let accent_color = match form.accent_color.as_deref() {
+        Some(color) if form.own_color.is_some() || picked(color) => {
+            match organization::parse_color(color) {
+                Some(color) => Some(color),
+                None => {
+                    return console::error_page(
+                        &ctx,
+                        Section::Settings,
+                        StatusCode::BAD_REQUEST,
+                        "The color must be # and six hex digits, such as #8b4a78.",
+                    )
+                }
+            }
+        }
+        _ => None,
+    };
+    let settings = organization::OrgSettings {
+        musicians_read_archive: form.musicians_read_archive.is_some(),
+        accent_color,
+    };
+    if settings == current.settings() {
         return Redirect::to(&back).into_response();
     }
-    match organization::set_musicians_read_archive(
+    match organization::update_settings(
         &state.db,
         org_id,
         Some(listing::version_of(current.updated_at)),
-        value,
+        &settings,
     )
     .await
     {

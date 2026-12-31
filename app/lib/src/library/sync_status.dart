@@ -2,10 +2,12 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/generated/texts.dart';
+import '../looks/looks_screen.dart';
 import 'library_controller.dart';
 
 /// One quiet line. Only a refused login asks for something, because only the
-/// player can fix it.
+/// player can fix it. Beside it the way to the colours, except over the music:
+/// nobody needs them there.
 class SyncStatus extends StatelessWidget {
   const SyncStatus({
     super.key,
@@ -38,6 +40,18 @@ class SyncStatus extends StatelessWidget {
           ),
           if (needsLogin)
             TextButton(onPressed: onLogIn, child: Text(texts.logInAgain)),
+          // Not `canPop`: that changes while another screen is on top.
+          if (ModalRoute.of(context)?.isFirst ?? false)
+            IconButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (context) => LooksScreen(controller: controller),
+                ),
+              ),
+              icon: const Icon(Icons.palette_outlined),
+              tooltip: texts.looksTitle,
+            ),
         ],
       ),
     );

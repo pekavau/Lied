@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/generated/texts.dart';
 import '../finding/search.dart';
+import '../looks/looks.dart';
 import 'library.dart';
 import 'library_controller.dart';
 import 'sync_status.dart';
@@ -34,42 +35,39 @@ class LibraryScreen extends StatelessWidget {
     for (final collection in collectionsOf(controller.library)) {
       (bands[collection.first.first.organizationId] ??= []).add(collection);
     }
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: bands.isEmpty
-                  ? Center(
-                      child: Text(
-                        texts.libraryEmpty,
-                        style: theme.titleLarge,
-                        textAlign: TextAlign.center,
-                      ),
-                    )
-                  : ListView(
-                      children: [
-                        for (final collections in bands.values) ...[
-                          if (bands.length > 1)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                              child: Text(
-                                collections.first.first.first.organizationName,
-                                style: theme.titleSmall,
+    return BandColors(
+      part: bands.length == 1 ? bands.values.first.first.first.first : null,
+      child: Scaffold(
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: bands.isEmpty
+                    ? Center(
+                        child: Text(
+                          texts.libraryEmpty,
+                          style: theme.titleLarge,
+                          textAlign: TextAlign.center,
+                        ),
+                      )
+                    : ListView(
+                        children: [
+                          for (final collections in bands.values) ...[
+                            if (bands.length > 1)
+                              _Band(collections.first.first.first),
+                            for (final pieces in collections)
+                              ListTile(
+                                title: Text(pieces.first.first.collectionName),
+                                subtitle: Text(_count(texts, pieces)),
+                                onTap: () => _choose(pieces),
                               ),
-                            ),
-                          for (final pieces in collections)
-                            ListTile(
-                              title: Text(pieces.first.first.collectionName),
-                              subtitle: Text(_count(texts, pieces)),
-                              onTap: () => _choose(pieces),
-                            ),
+                          ],
                         ],
-                      ],
-                    ),
-            ),
-            SyncStatus(controller: controller, onLogIn: onLogIn),
-          ],
+                      ),
+              ),
+              SyncStatus(controller: controller, onLogIn: onLogIn),
+            ],
+          ),
         ),
       ),
     );
@@ -93,4 +91,30 @@ class LibraryScreen extends StatelessWidget {
         ? texts.pieces(pieces.length)
         : texts.piecesArriving(pieces.length - arriving.length, pieces.length);
   }
+}
+
+/// The band's name, in its colour.
+class _Band extends StatelessWidget {
+  const _Band(this.part);
+
+  final Part part;
+
+  @override
+  Widget build(BuildContext context) => BandColors(
+    part: part,
+    child: Builder(
+      builder: (context) {
+        final theme = Theme.of(context);
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text(
+            part.organizationName,
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }

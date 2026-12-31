@@ -14,6 +14,7 @@ Future<Device> openDevice() async {
     music: FileMusicStore(Directory.fromUri(folder.resolve('music/'))),
     index: FileIndexStore(File.fromUri(folder.resolve('library.json'))),
     reading: FileIndexStore(File.fromUri(folder.resolve('reading.json'))),
+    looks: FileIndexStore(File.fromUri(folder.resolve('looks.json'))),
     login: const KeyStoreLogin(),
     keepAwake: (awake) => WakelockPlus.toggle(enable: awake),
   );

@@ -748,6 +748,13 @@
                           "updatedAt"
                         ],
                         "properties": {
+                          "accentColor": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The reader app's color for this organization (`#8b4a78`); `null` is\nLied's own. The owner sets it; a musician can choose another one on\ntheir device."
+                          },
                           "createdAt": {
                             "type": "string",
                             "format": "date-time"
@@ -16459,7 +16466,7 @@
             "format": "date-time"
           },
           "organization": {
-            "$ref": "#/components/schemas/MeOrganization"
+            "$ref": "#/components/schemas/MyPartOrganization"
           },
           "voice": {
             "$ref": "#/components/schemas/MyPartVoice"
@@ -16563,6 +16570,34 @@
           }
         }
       },
+      "MyPartOrganization": {
+        "type": "object",
+        "description": "The organization a part is played with.",
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "accentColor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The color the organization has chosen for the reader app (`#8b4a78`);\n`null` if it has chosen none."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "MyPartVoice": {
         "type": "object",
         "description": "The voice the caller plays; open it, and its files, under\n`GET /v1/orgs/{orgId}/arrangements/{arrangementId}/voices/{voiceId}`.",
@@ -16637,6 +16672,13 @@
           "updatedAt"
         ],
         "properties": {
+          "accentColor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reader app's color for this organization (`#8b4a78`); `null` is\nLied's own. The owner sets it; a musician can choose another one on\ntheir device."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -17473,6 +17515,14 @@
         "type": "object",
         "description": "Request body for `PATCH /v1/orgs/{orgId}`: a partial update; an omitted\nfield is kept. The slug never changes here (slug rename is its own,\nadmin-gated operation).",
         "properties": {
+          "accentColor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reader app's color, `#` and six hex digits; `null` goes back to\nLied's own (owner or system admin; #168).",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
           "musiciansReadArchive": {
             "type": [
               "boolean",

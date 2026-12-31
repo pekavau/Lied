@@ -12,6 +12,7 @@ class Device {
     required this.music,
     required this.index,
     required this.reading,
+    required this.looks,
     required this.login,
     required this.keepAwake,
   });
@@ -21,6 +22,9 @@ class Device {
 
   /// Where the player was.
   final IndexStore reading;
+
+  /// The colours the player chose.
+  final IndexStore looks;
   final LoginStore login;
 
   /// Keeps the screen on, or lets it go dark again.
@@ -41,7 +45,7 @@ abstract interface class MusicStore {
   Future<void> remove(String id);
 }
 
-/// One text the app keeps: what the music on this device is, or where the
+/// One text the app keeps: what the music on this device is, say, or where the
 /// player was. Only its owner knows how to read it.
 abstract interface class IndexStore {
   Future<String?> read();

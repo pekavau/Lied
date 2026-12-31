@@ -105,6 +105,18 @@ async fn get_me(
 
 // ── GET /v1/me/parts (#98) ───────────────────────────────────────────────────
 
+/// The organization a part is played with.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MyPartOrganization {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    /// The color the organization has chosen for the reader app (`#8b4a78`);
+    /// `null` if it has chosen none.
+    pub accent_color: Option<String>,
+}
+
 /// The collection a part is played in.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -152,7 +164,7 @@ pub(crate) struct MyPartVoice {
 pub(crate) struct MyPart {
     /// The part assignment's id.
     pub id: Uuid,
-    pub organization: MeOrganization,
+    pub organization: MyPartOrganization,
     pub collection: MyPartCollection,
     pub item: MyPartItem,
     pub arrangement: MyPartArrangement,
@@ -167,10 +179,11 @@ impl From<access::Part> for MyPart {
     fn from(p: access::Part) -> Self {
         MyPart {
             id: p.assignment_id,
-            organization: MeOrganization {
+            organization: MyPartOrganization {
                 id: p.organization_id,
                 name: p.organization_name,
                 slug: p.organization_slug,
+                accent_color: p.organization_accent_color,
             },
             collection: MyPartCollection {
                 id: p.collection_id,
