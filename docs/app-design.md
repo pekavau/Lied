@@ -49,6 +49,36 @@ does not:
    and a part that is already there.
 5. **No setting without a reason** written in this document.
 
+## Where it is used
+
+In this order of importance (**decided**):
+
+1. **Performance.** Either a concert program, one piece after the other (UC-17),
+   or a number called from a standing collection (UC-18).
+2. **Rehearsal**, of the whole ensemble or of one section (UC-21). The conductor
+   names a piece and a bar number or letter, and everyone starts there.
+3. **Practice** at home (UC-14). The player picks the pieces, from the private
+   library or in any other way.
+
+On the march, someone calls a number (in the maintainer's band the first
+flugelhorn), everyone looks it up and puts the book back on the instrument, and
+the drum major starts some time later. There is enough time: finding the piece
+reliably matters more than finding it fast.
+
+**Proposed:** one playing screen for all three and no mode to choose. Only the way
+to a piece differs, and the app knows a program from a standing collection. What
+really differs has to be tried out.
+
+| Context | Way to the piece | Also needs |
+|---|---|---|
+| Concert program | opens at the first piece, then swiping | |
+| Standing collection | number pad | |
+| Rehearsal | number or title, in any order | zoom, paging back quickly, [another part](#playing-another-part) |
+| Practice | search by title across all collections | private library (later) |
+
+The player finds the bar or letter by eye. Jumping to it would need an app that
+understands the music (principle 1).
+
 ## The first version
 
 **Proposed.** Small enough to replace the sync app and the PDF reader for the
@@ -60,7 +90,9 @@ march book, and nothing more:
 - **Pick a collection**, see its pieces in order with number and title. With
   only one collection, open it directly.
 - **Swipe** from page to page and on to the next piece (**decided**).
-- **Jump to a number** (UC-18): call up `12a` in as few taps as possible.
+- **Jump to a number** (UC-18), or find a piece by its title; see *Finding a
+  piece*.
+- **Zoom** into a page.
 - **Keep the screen on** while a part is open.
 - **PDF only** (**decided**).
 - **Phones and tablets** (**decided**). The phone is for small
@@ -70,7 +102,8 @@ march book, and nothing more:
 A concert program (UC-17) needs nothing extra: it is a collection played in
 order.
 
-**Next after that:** scanned images (PNG, JPEG), see *Display*.
+**Next after that:** scanned images (PNG, JPEG), see *Display*, and
+[playing another part](#playing-another-part).
 
 **Later, not in the first version:** private library, files that are only on the
 device, personal annotations, reading the conductor's annotations,
@@ -153,9 +186,13 @@ an archivist does not open the archive. The app
 - One page fills the screen, in either orientation: a landscape march on a phone,
   a portrait A4 page on a tablet. No toolbar while playing; a
   tap in the middle shows it.
-- Swipe left and right turns, and so does a tap at the edge. The last page of a
-  piece leads to the first of the next; number and title appear briefly on
-  entering another piece.
+- Swipe left and right turns. The last page of a piece leads to the first of the
+  next; number and title appear briefly on entering another piece.
+- A tap at the edge does **not** turn the page: raindrops, a sleeve or a hand
+  gripping the phone would do it by accident.
+- A piece without a PDF, or whose PDF has not arrived yet, still has its place:
+  number, title and "No PDF for this piece". Left out silently, the player would
+  swipe to the wrong piece without noticing.
 - The neighbouring pages are rendered ahead, so that turning is instant.
 - The app reopens where it was left.
 - **Images** (after the first version): shown directly as a page, without
@@ -164,6 +201,44 @@ an archivist does not open the archive. The app
   become pages in a fixed order; sorting by file name is the simple rule. TIFF,
   which Lied stores too, is not a format phones display by themselves and
   probably needs a conversion.
+
+### Finding a piece
+
+**Proposed**
+
+- A tap in the middle of the page opens a **number pad** with large keys.
+- The title appears while typing, and "Open" confirms: `4` may be the start of
+  `41`.
+- No letter keys. If there is a `12a`, typing `12` offers `12` and `12a`.
+- The list of all pieces is one tap away, with a search by title.
+
+### Playing another part
+
+When a player is missing in a rehearsal, someone else has to play their part,
+usually on the same instrument. Rarely it is another one, such as an oboe solo on
+the trumpet. On paper one takes the absent player's sheet. The app reads only
+assigned parts, and assigning one in the console takes too long in the middle of
+a rehearsal.
+
+**Proposed**, for the version after the first:
+
+- **"Other parts"** on the playing screen lists the parts of the open piece, the
+  player's own instrument first.
+- It is fetched when opened, so it needs a connection, and kept until the next
+  day. It is clearly marked as not the player's own. Swiping on leads back to
+  the player's own parts.
+- **The band decides**, and need not open its whole archive for it.
+  `musicians_read_archive`, on or off today, becomes a setting with three levels:
+
+  | Musicians read | |
+  |---|---|
+  | their own parts | the default, as today |
+  | **all parts of the pieces they play** | new; not the full score, and no other piece is visible |
+  | the whole archive | as today |
+
+- **The device login has to be widened** for it, deliberately and no further than
+  the middle level, even where the whole archive is open: a lost phone then opens
+  all parts of the pieces its owner plays, and still not the archive.
 
 ### Login and safety
 
@@ -221,7 +296,13 @@ nor released. **Proposed: Flutter**, one code base for both.
 |---|---|---|
 | **Flutter** | one code base for Android and iOS; PDF rendering with PDFium through [pdfrx](https://pub.dev/packages/pdfrx) (MIT) | another language and toolchain (Dart) |
 | **Two native apps** (Kotlin, Swift) | closest to each device | everything is built and maintained twice |
+| **React Native** | one code base for both | displaying PDFs depends on native add-ons; no advantage over Flutter here |
+| **Rust** (Tauri, Slint) | the server's language | least proven on phones; most work of our own for PDFs and gestures |
 | **Web app (PWA)** | no store, no installation, always current | offline storage may be cleared by the browser; needs HTTPS, which many small installations lack; weakest where principle 4 matters most |
+
+Several of these would work. What counts here: turning pages instantly, working
+fully offline, one maintainer, and iOS kept possible. If iOS were given up,
+Kotlin alone would be the better choice.
 
 Before settling, a small trial has to show that swiping through 49 PDFs is
 instant on a mid-range phone.
@@ -248,14 +329,16 @@ Things to know:
 
 1. **When does iOS become real?** For example once enough players ask for it, and
    someone with a Mac helps or the fee is covered.
-2. **Jumping to a number:** a number pad, or a list to scroll? To be tried
-   outdoors.
+2. **Finding a piece:** does the number pad work outdoors, on the march?
 3. **Several bands or servers** in one app: `GET /v1/me/parts` already covers
    several bands on one server. Are several servers needed?
 4. **How players get the app:** Play Store, F-Droid or a download from the
    band's own Lied?
 5. **Languages:** German and English from the start?
 6. **Name** of the app.
+7. **Other parts:** is "all parts of the pieces they play" a level archivists
+   agree to? If their concern is any part reaching someone it was not assigned
+   to, only assigning in advance is left.
 
 ## Notes from real events
 
