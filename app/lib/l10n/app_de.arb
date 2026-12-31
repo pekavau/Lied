@@ -52,5 +52,10 @@
   "colorTeal": "Petrol",
   "colorBlue": "Blau",
   "colorViolet": "Violett",
-  "colorGrey": "Grau"
+  "colorGrey": "Grau",
+  "turningLandscape": "Immer quer",
+  "turningLandscapeTurned": "Immer quer, andersherum",
+  "turningPortrait": "Immer hoch",
+  "turningDevice": "Mit dem Gerät drehen",
+  "turningLarge": "Manche großen Geräte drehen trotzdem."
 }

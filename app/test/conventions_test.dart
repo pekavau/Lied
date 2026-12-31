@@ -51,6 +51,13 @@ void main() {
     expect(offenders, isEmpty, reason: 'put it into lib/l10n/app_*.arb');
   });
 
+  test('the web version turns with the browser', () {
+    final manifest = jsonDecode(
+      File('web/manifest.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    expect(manifest.keys, isNot(contains('orientation')));
+  });
+
   test('the web version may load only from its own server', () {
     final page = File('web/index.html').readAsStringSync();
     final policy = RegExp('Content-Security-Policy" content="([^"]*)"')

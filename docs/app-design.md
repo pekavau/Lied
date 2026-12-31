@@ -200,8 +200,8 @@ an archivist does not open the archive. The app
 tablet.
 
 - One page fills the screen, in either orientation: a landscape march on a phone,
-  a portrait A4 page on a tablet. No toolbar while playing; everything else is
-  behind a tap in the middle, see *Finding a piece*.
+  a portrait A4 page on a tablet; see *Rotation*. No toolbar while playing;
+  everything else is behind a tap in the middle, see *Finding a piece*.
 - Swipe left and right turns. The last page of a piece leads to the first of the
   next; the title appears briefly on entering another piece.
 - **The piece's number is always there** (#167), top right, white on black so that
@@ -258,6 +258,24 @@ tablet.
 - Choosing a program opens its first piece, choosing any other collection the
   number pad. With one collection only, the app starts there: on the number pad,
   or on the list of a program.
+
+### Rotation
+
+**Decided:** a phone stays in landscape wherever the instrument points, larger
+devices turn, and the whole app behaves the same, login included (#172). Not yet
+tried on the march.
+
+- **One landscape, not both.** With both, the page would turn over when the
+  instrument is raised or lowered. Because holders differ, the player can choose
+  the other way up.
+- The choice is with the colours, for each device: always landscape, landscape
+  the other way up, always portrait, or turn with the device. Until the player
+  chooses, a device whose display is narrower than 600 dp stays in landscape and
+  a larger one turns. A phone that unfolds changes with it.
+- **Some large devices turn anyway:** from Android 16 no app can fix the
+  orientation of a display 600 dp wide or wider, and iPads have limits of their
+  own. The app says so beside the choice. The web version turns with the
+  browser and offers no choice.
 
 ### Colours
 

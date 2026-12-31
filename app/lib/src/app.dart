@@ -10,6 +10,7 @@ import 'library/library_controller.dart';
 import 'library/library_screen.dart';
 import 'looks/looks.dart';
 import 'looks/theme.dart';
+import 'looks/turning.dart';
 import 'playing/music_mode.dart';
 import 'playing/pdf.dart';
 import 'playing/pdfrx_reader.dart';
@@ -143,7 +144,7 @@ class _LiedAppState extends State<LiedApp> {
   @override
   Widget build(BuildContext context) => LooksScope(
     looks: _looks,
-    child: Builder(builder: _app),
+    child: TurningLock(child: Builder(builder: _app)),
   );
 
   Widget _app(BuildContext context) => MaterialApp(

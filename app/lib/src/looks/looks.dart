@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../device/device.dart';
 import '../library/library.dart';
 import 'theme.dart';
+import 'turning.dart';
 
 /// What the musician chose for this device. What they leave open, the band
 /// decides, and then Lied.
@@ -15,11 +16,20 @@ class Looks extends ChangeNotifier {
   final IndexStore _store;
   Color? _color;
   ThemeMode _mode = ThemeMode.system;
+  Turning? _turning;
+  bool _loaded = false;
+  bool _disposed = false;
   Future<void> _writing = Future.value();
 
   /// Null for the band's colour.
   Color? get color => _color;
   ThemeMode get mode => _mode;
+
+  /// Null for what suits the device.
+  Turning? get turning => _turning;
+
+  /// False until the choices have been read, a moment after the start.
+  bool get loaded => _loaded;
 
   /// The colour for music of [part]'s band, or for what belongs to no band.
   Color colorFor(Part? part) =>
@@ -32,11 +42,14 @@ class Looks extends ChangeNotifier {
       final json = jsonDecode(text) as Map<String, dynamic>;
       _color = parseColor(json['color'] as String?);
       _mode = ThemeMode.values.asNameMap()[json['mode']] ?? ThemeMode.system;
-      notifyListeners();
+      _turning = Turning.values.asNameMap()[json['turning']];
     } on Exception catch (e) {
       _log(e);
     } on TypeError catch (e) {
       _log(e);
+    } finally {
+      _loaded = true;
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -50,12 +63,18 @@ class Looks extends ChangeNotifier {
     _changed();
   }
 
+  void chooseTurning(Turning turning) {
+    _turning = turning;
+    _changed();
+  }
+
   void _changed() {
     notifyListeners();
     final color = _color;
     final text = jsonEncode({
       'color': color == null ? null : formatColor(color),
       'mode': _mode.name,
+      'turning': _turning?.name,
     });
     // One after the other, so that the last choice is the one that stays.
     _writing = _writing.then((_) async {
@@ -65,6 +84,12 @@ class Looks extends ChangeNotifier {
         _log(e);
       }
     });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   static void _log(Object e) =>

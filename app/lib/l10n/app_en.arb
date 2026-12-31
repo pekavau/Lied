@@ -141,5 +141,13 @@
   },
   "@modeDevice": {
     "description": "Choice between this, light and dark."
+  },
+  "turningLandscape": "Always landscape",
+  "turningLandscapeTurned": "Always landscape, the other way up",
+  "turningPortrait": "Always portrait",
+  "turningDevice": "Turn with the device",
+  "turningLarge": "Some large devices turn anyway.",
+  "@turningLandscapeTurned": {
+    "description": "Landscape turned by 180 degrees, for a holder that needs it."
   }
 }
