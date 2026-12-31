@@ -73,7 +73,7 @@ really differs has to be tried out.
 |---|---|---|
 | Concert program | choosing it opens the first piece, then swiping | |
 | Standing collection | choosing it opens the number pad | |
-| Rehearsal | number or title, in any order | paging back quickly; later [another part](#playing-another-part) and markings (UC-15, UC-16) |
+| Rehearsal | number or title, in any order | paging back quickly; later [markings](#markings) (UC-15, UC-16) and [another part](#playing-another-part) |
 | Practice | search by title across all collections | later the private library |
 
 Starting the app again leads back to the page that was open last, in every
@@ -104,12 +104,17 @@ march book, and nothing more:
 A concert program (UC-17) needs nothing extra: it is a collection played in
 order.
 
-**Next after that:** scanned images (PNG, JPEG), see *Display*, and
-[playing another part](#playing-another-part).
+**Next after that**, in this order:
+
+1. [Markings](#markings): high priority (**decided**). Every musician in every
+   band writes into their parts, so without them the app does not replace paper
+   in a rehearsal.
+2. [Playing another part](#playing-another-part), and scanned images (PNG, JPEG),
+   see *Display*.
+3. [The conductor's view](#the-conductors-view).
 
 **Later, not in the first version:** private library, files that are only on the
-device, personal annotations, reading the conductor's annotations,
-acknowledging parts, the principal's coverage view, page-turn pedals.
+device, reading the conductor's annotations, acknowledging parts, the principal's coverage view, page-turn pedals.
 
 **Never:** what design.md lists as *Out of scope*, and anything that needs the
 app to understand the music.
@@ -137,7 +142,8 @@ marked as such. The rest of this table is **proposed**:
 
 **Proposed**
 
-- One way, from Lied to the device, for *My parts*.
+- One way, from Lied to the device, for *My parts*. Only markings, later, go the
+  other way.
 - A replaced part is fetched silently, at most with a small "updated" mark. **A
   piece that is open is never swapped** under the player's eyes.
 - A new file replaces the old one only once it has arrived completely.
@@ -196,7 +202,7 @@ an archivist does not open the archive. The app
 - **No zoom** (**decided**, for now). Nobody can move a page around while playing;
   zoom would only help together with an app that listens and moves the page, which
   is not wanted (principle 1). It worked well in the trial, so it can be added if
-  practice shows a need.
+  practice shows a need. Writing [markings](#markings) is another matter.
 - A tap at the edge does **not** turn the page: raindrops, a sleeve or a hand
   gripping the phone would do it by accident.
 - A piece without a PDF, or whose PDF has not arrived yet, still has its place:
@@ -233,6 +239,31 @@ an archivist does not open the archive. The app
 - No letter keys. If there is a `12a`, typing `12` offers `12` and `12a`.
 - The list of all pieces is one tap away, with a search by title.
 
+### Markings
+
+What a player pencils into a part: breath marks, fingerings, cuts, what the
+conductor said (UC-15). High priority (**decided**); how is **proposed**:
+
+- **A mode of its own**, entered from the screen behind the tap in the middle.
+  While playing, a touch never draws anything, and while writing, a swipe never
+  turns the page.
+- **Few tools:** pen, eraser, undo.
+- **Zoom while writing.** Nobody writes a breath mark with a finger on a phone at
+  full-page size. Leaving the mode shows the whole page again.
+- **The PDF stays untouched.** Markings are a layer above it, tied to the part and
+  the page.
+- **Saved on the device at once**, without a connection, and uploaded later. With
+  two devices, strokes from both are kept; nothing is overwritten.
+- **A replaced part keeps its markings.** The app says that the part has changed,
+  since they may no longer sit in the right place.
+
+What the server needs:
+
+- A place for such layers on `/v1`. Today's personal annotations are whole PDFs
+  written over WebDAV, one file per name, without strokes that could be merged.
+- The device login may write for the first time: its user's own markings on parts
+  they play, and nothing else.
+
 ### Playing another part
 
 When a player is missing in a rehearsal, someone else has to play their part,
@@ -267,7 +298,47 @@ a rehearsal.
   the middle level, even where the whole archive is open: a lost phone then opens
   all parts of the pieces its owner plays, and still not the archive. The band's
   setting counts for a device whatever its owner's role, so an archivist's phone
-  opens no more than a musician's.
+  opens no more than a musician's. The only exception is
+  [the conductor's view](#the-conductors-view).
+
+### The conductor's view
+
+What a conductor reads depends on the piece: the full score, normally for more
+complex music, or a leading part such as the 1st flugelhorn, in smaller settings
+like a Frühschoppen or when there is no full score.
+
+**Proposed**, for a later version:
+
+- For each piece the conductor chooses the full score or any part, and the app
+  remembers it. Without a choice it opens the full score if there is one. The
+  rest of the app is the same: swiping, numbers, markings.
+- **"I conduct this"** is recorded for a collection, and its pieces then appear in
+  the sync list. It opens the scores and parts of these collections to the device
+  and no others, so a lost tablet still does not open the archive.
+- It is **not a part assignment**. A part counts as covered once anyone holds it,
+  so the conductor's flugelhorn part would hide that no flugelhorn player has it.
+
+Until then, a conductor who reads a leading part can have it assigned, which works
+from the first version on, with that effect on the coverage report.
+
+### Languages
+
+**Proposed**
+
+- **The app** speaks German and English from the first version, following the
+  device's language, and English for any other. No setting. Its texts live in
+  Flutter's translation files, none in the code, so another language is another
+  file.
+- **The server's `/v1` stays free of languages.** It sends ids, fixed values
+  (`program`, `standing`) and error types, and the app has its own words for them.
+  It never shows a player the English text of an error; for one it does not know,
+  it says something general and keeps the details for whoever looks for the fault.
+- **What the band entered is not translated:** titles, collection names, and the
+  names of the parts ("1. Flügelhorn in B").
+- **The console** is English only, and its texts are written in the code.
+  Translating it is work of its own, independent of the app. The *App passwords*
+  page comes first, because every player has to pass through it. The names of the
+  instruments are English too, in the database, and belong to that work.
 
 ### Login and safety
 
@@ -366,21 +437,19 @@ Things to know:
    several bands on one server. Are several servers needed?
 4. **How players get the app:** Play Store, F-Droid or a download from the
    band's own Lied?
-5. **Languages:** German and English from the start?
-6. **Name** of the app.
-7. **Other parts:** is "all parts of the pieces they play" a level archivists
+5. **Name** of the app.
+6. **Other parts:** is "all parts of the pieces they play" a level archivists
    agree to? If their concern is any part reaching someone it was not assigned
    to, only assigning in advance is left.
-8. **Guests:** may a substitute open other parts too? The open archive never
+7. **Guests:** may a substitute open other parts too? The open archive never
    widens what a guest reads, but in a rehearsal they may have to cover as well.
    Proposed: no, until someone needs it.
-9. **The conductor:** design.md counts the conductor in performance among this
-   app's users, but the app reads assigned parts only, and a full score cannot be
-   assigned. A conductor who does not play sees nothing. Is a score view a later
-   version of this app, or is it left to other apps over WebDAV?
-10. **Markings:** on paper, players pencil in breath marks, cuts and what the
-    conductor says (UC-15, UC-16). How soon after the first version does the app
-    need this before it can replace paper in a rehearsal?
+8. **Who sees markings?** For today's personal annotations, everyone who plays the
+   part and all staff may read them, so that a substitute sees the regular
+   player's bowings. Do players expect that of what they scribble on their own
+   sheet?
+9. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
+   for those who read it elsewhere?
 
 ## Notes from real events
 
