@@ -267,7 +267,6 @@ unless the player shares them. The rest is **proposed**.
   two devices, strokes from both are kept; nothing is overwritten.
 - **A replaced part keeps its markings.** The app says that the part has changed,
   since they may no longer sit in the right place.
-
 - **Sharing** is a switch for each part, for everyone who plays that part: a
   substitute then sees the regular player's bowings. Without it nobody else sees
   the markings, staff included.
@@ -278,15 +277,18 @@ unless the player shares them. The rest is **proposed**.
   what the conductor draws on one page cannot appear on another, and the app does
   not know where a bar is (principle 1).
 - **A small mark on the page** shows that the piece has instructions; a tap opens
-  the list, ordered by place. New ones are marked as new.
-- **The player puts them in place:** in the writing mode, an instruction can be
-  dragged from the list to its bar, once, and stays there as part of the player's
-  own markings. If the instruction changes or is withdrawn, the placed one shows
-  it.
+  the list, ordered by place, each with its author. New ones are marked as new.
+  A player who wants one at its bar writes it there as a marking of their own.
 - **Who may write what follows from the role,** so there is nothing to choose
   for a player. Conductors and principals write them in the app or in the console,
   and see for whom: "Everyone" or "Flugelhorns".
-- They belong to the piece, not to one concert, as global annotations do today.
+- **They belong to the piece** (**decided**, for now), as global annotations do
+  today. In practice some belong to the conductor, and another one wants another
+  style; some to one concert, for example when the oboist is ill and parts change.
+  Until that turns out to be a burden, the author's name tells whose they are, and
+  what held for one evening is deleted afterwards.
+- **Later, perhaps:** dragging an instruction from the list to its bar on the
+  player's own page, where it stays and shows when it is changed or withdrawn.
 
 #### What the server needs
 
@@ -479,10 +481,7 @@ Things to know:
 7. **Guests:** may a substitute open other parts too? The open archive never
    widens what a guest reads, but in a rehearsal they may have to cover as well.
    Proposed: no, until someone needs it.
-8. **Instructions for one concert:** a cut may hold for one evening only, and
-   another conductor decides differently. Is it enough to delete an instruction
-   afterwards, or must it belong to a program?
-9. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
+8. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
    for those who read it elsewhere?
 
 ## Notes from real events
