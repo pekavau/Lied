@@ -73,7 +73,7 @@ really differs has to be tried out.
 |---|---|---|
 | Concert program | opens at the first piece, then swiping | |
 | Standing collection | number pad | |
-| Rehearsal | number or title, in any order | zoom, paging back quickly, [another part](#playing-another-part) |
+| Rehearsal | number or title, in any order | paging back quickly, [another part](#playing-another-part) |
 | Practice | search by title across all collections | private library (later) |
 
 The player finds the bar or letter by eye. Jumping to it would need an app that
@@ -92,7 +92,6 @@ march book, and nothing more:
 - **Swipe** from page to page and on to the next piece (**decided**).
 - **Jump to a number** (UC-18), or find a piece by its title; see *Finding a
   piece*.
-- **Zoom** into a page.
 - **Keep the screen on** while a part is open.
 - **PDF only** (**decided**).
 - **Phones and tablets** (**decided**). The phone is for small
@@ -188,6 +187,13 @@ an archivist does not open the archive. The app
   tap in the middle shows it.
 - Swipe left and right turns. The last page of a piece leads to the first of the
   next; number and title appear briefly on entering another piece.
+- With more than one collection on the device, the collection's name stands in
+  front of the number. The app can tell by itself, so there is no setting. To be
+  tried out.
+- **No zoom** (**decided**, for now). Nobody can move a page around while playing;
+  zoom would only help together with an app that listens and moves the page, which
+  is not wanted (principle 1). It worked well in the trial, so it can be added if
+  practice shows a need.
 - A tap at the edge does **not** turn the page: raindrops, a sleeve or a hand
   gripping the phone would do it by accident.
 - A piece without a PDF, or whose PDF has not arrived yet, still has its place:
@@ -304,8 +310,11 @@ Several of these would work. What counts here: turning pages instantly, working
 fully offline, one maintainer, and iOS kept possible. If iOS were given up,
 Kotlin alone would be the better choice.
 
-Before settling, a small trial has to show that swiping through 49 PDFs is
-instant on a mid-range phone.
+**Tried** on a Fairphone 4 with a throwaway app and the march book (49 PDFs, 56
+pages): swiping is instant, and no empty page appeared, neither by hand nor in 52
+fast turns in landscape. Preparing a page took 34 to 118 ms, so a few pages on
+either side have to be kept ready. Not tried yet: a tablet with A4 pages, and long
+parts.
 
 Things to know:
 
