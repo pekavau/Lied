@@ -70,6 +70,7 @@ class _SetupScreenState extends State<SetupScreen> {
       problem = switch (e) {
         Unreachable() => texts.setupUnreachable,
         NotLied() => texts.setupNotLied,
+        ServerTooOld() => texts.setupTooOld,
         LoginRefused() => texts.setupRefused,
         ServerBusy() => texts.setupBusy,
         UnexpectedAnswer() => texts.setupFailed,

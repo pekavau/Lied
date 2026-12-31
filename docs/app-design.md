@@ -518,8 +518,16 @@ installed cannot be fixed from here:
 1. Done (#156): a CI check that fails on a breaking change
    ([api-guidelines.md](api-guidelines.md#8-do-not-break-installed-apps)).
 2. Done on the server (#157): `GET /v1` lists the features a server has, by name,
-   without a login. The app does not ask yet (#162).
-3. A CI run of the app against an older server release, not only the current one.
+   without a login. The app asks at setup and once per start (#162).
+3. Done (#162): CI runs login and sync of the app against the current server and
+   the oldest it supports, `app/oldest_server.txt`. That is the first server with
+   the list from 2.
+
+**The app tells two kinds of features apart** (#162). Without some it cannot work
+at all: the device login and a list it can sync from. If one is missing, it says
+that the server is too old, sends no password, and the music on the device still
+opens. Everything else it leaves out without an error where the server does not
+list it. So far there is nothing of that second kind.
 
 ## Repository and releases
 

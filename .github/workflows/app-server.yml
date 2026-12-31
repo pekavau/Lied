@@ -1,0 +1,72 @@
+name: App and server
+
+# Login and sync of the reader app against a real Lied: the current one, and the
+# oldest the app supports (app/oldest_server.txt). Every band runs its own server
+# and some rarely update (#162). Apart from app.yml, because a change to the
+# server alone can break the app, too.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - app/**
+      - lied/**
+      - lied-server/**
+      - migrations/**
+      - Cargo.toml
+      - Cargo.lock
+      - Dockerfile
+      - .github/workflows/app-server.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-server-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  sync:
+    name: app with the ${{ matrix.server }} server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [current, oldest]
+    steps:
+      - uses: actions/checkout@v7
+      - id: server
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          if [ "$SERVER" = oldest ]; then
+            echo "ref=$(grep -v '^#' app/oldest_server.txt)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.server.outputs.ref }}
+          path: server
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: server
+          load: true
+          tags: lied:test
+          # As in ci.yml: only for this test, so built quickly.
+          build-args: |
+            CARGO_PROFILE_RELEASE_LTO=false
+            CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          cache-from: type=gha,scope=app-server-${{ matrix.server }}
+          cache-to: type=gha,mode=max,scope=app-server-${{ matrix.server }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: app/pubspec.yaml
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+        working-directory: app
+      - run: ./app/tool/test_with_server.sh lied:test

@@ -149,5 +149,7 @@
   "turningLarge": "Some large devices turn anyway.",
   "@turningLandscapeTurned": {
     "description": "Landscape turned by 180 degrees, for a holder that needs it."
-  }
+  },
+  "setupTooOld": "This server runs a version of Lied that is too old for this app. Tell whoever looks after it.",
+  "serverTooOld": "The band's server is too old for this app. Tell whoever looks after it. Your music stays here."
 }

@@ -56,6 +56,9 @@ class FakeLied {
   /// What each band chose, `#rrggbb`.
   final colors = <int, String>{};
 
+  /// What `GET /v1` lists; null for a server from before the list.
+  List<String>? features = ['deviceTokens', 'partsRevision', 'somethingNew'];
+
   bool reachable = true;
 
   /// How many logins are answered with 429 before one is let through.
@@ -101,6 +104,9 @@ class FakeLied {
   });
 
   http.Response _answer(http.Request request, String line) {
+    if (line == 'GET /v1') {
+      return _json(200, {'apiVersion': 'v1', 'features': ?features});
+    }
     if (line == 'POST /v1/tokens') {
       if (busy > 0) {
         busy--;

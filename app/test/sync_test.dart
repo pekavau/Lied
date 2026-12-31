@@ -239,6 +239,42 @@ void main() {
     expect(controller.loginRefused, isFalse);
   });
 
+  test('a server that is too old is reported and the music stays', () async {
+    await sync();
+    controller.dispose();
+    lied
+      ..features = null
+      ..parts = []
+      ..requests.clear();
+    controller = open();
+    await sync();
+    expect(controller.serverTooOld, isTrue);
+    expect(controller.loginRefused, isFalse);
+    expect(await pages(), hasLength(3));
+    expect(lied.requests, ['GET /v1'], reason: 'nothing it may not know');
+
+    lied.reachable = false;
+    await controller.sync();
+    expect(controller.serverTooOld, isTrue, reason: 'nothing new is known');
+
+    // Somebody updated it.
+    lied
+      ..reachable = true
+      ..features = ['deviceTokens', 'partsRevision']
+      ..parts = [
+        FakePart(1, files: {101: 'one'}),
+      ];
+    await controller.sync();
+    expect(controller.serverTooOld, isFalse);
+    expect(await pages(), hasLength(1));
+  });
+
+  test('asks for the features once per start', () async {
+    await sync();
+    await sync();
+    expect(lied.requests.where((line) => line == 'GET /v1'), hasLength(1));
+  });
+
   test('waits when the whole band logs in at once', () async {
     lied.busy = 2;
     await sync();

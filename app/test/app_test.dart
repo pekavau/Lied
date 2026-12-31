@@ -98,6 +98,26 @@ void main() {
     expect(await device.login.read(), isNull);
   });
 
+  testWidgets('says that the server is too old, and still shows the music', (
+    tester,
+  ) async {
+    lied.features = null;
+    await start(tester);
+    await connect(tester, 'lied.example', lied.accountPassword);
+    expect(find.textContaining('too old for this app'), findsOneWidget);
+    expect(await device.login.read(), isNull);
+
+    lied.features = ['deviceTokens', 'partsRevision'];
+    await connect(tester, 'lied.example', lied.accountPassword);
+    await stop(tester);
+    lied.features = null;
+    await start(tester);
+    expect(find.byType(NumberPad), findsOneWidget);
+    expect(find.textContaining('too old for this app'), findsOneWidget);
+    expect(find.text('Log in'), findsNothing);
+    await stop(tester);
+  });
+
   testWidgets('sends no password unencrypted without asking', (tester) async {
     lied = FakeLied(address: 'http://192.168.1.5:8080')..parts = lied.parts;
     await start(tester);

@@ -23,6 +23,12 @@ class NotLied extends ServerProblem {
   const NotLied();
 }
 
+/// It is Lied, but from before something this app cannot do without. Only whoever
+/// runs the server can help.
+class ServerTooOld extends ServerProblem {
+  const ServerTooOld();
+}
+
 /// The login is not accepted: a wrong password or a revoked app password.
 class LoginRefused extends ServerProblem {
   const LoginRefused();
@@ -62,6 +68,10 @@ class LiedServer {
   static const _attempts = 5;
   static const _longestWait = Duration(seconds: 60);
 
+  /// What this app cannot do without, by the names `GET /v1` lists. Anything
+  /// else it has to leave out where the server does not have it.
+  static const needed = {'deviceTokens', 'partsRevision'};
+
   bool get encrypted => address.scheme == 'https';
 
   /// Checks that a Lied server answers here. Sends nothing about the user: a
@@ -76,6 +86,23 @@ class LiedServer {
     if (type == null || !type.startsWith('https://lied/errors/')) {
       throw const NotLied();
     }
+  }
+
+  /// Checks that the server has everything in [needed]. Sends nothing about the
+  /// user either.
+  Future<void> checkFeatures() async {
+    final answer = await _send(
+      'GET',
+      '/v1',
+      timeout: const Duration(seconds: 8),
+    );
+    final features = _parse(
+      answer,
+      200,
+      // Servers from before the list do not send it.
+      (json) => {...?json['features'] as List<dynamic>?},
+    );
+    if (!features.containsAll(needed)) throw const ServerTooOld();
   }
 
   /// Gets a token for an account password (`full`) or an app password
@@ -218,6 +245,16 @@ class DeviceSession {
 
   /// See [LiedServer.check].
   Future<void> check() => _server.check();
+
+  bool _hasFeatures = false;
+
+  /// See [LiedServer.checkFeatures]. Asks again until it succeeds, because the
+  /// server may be updated meanwhile.
+  Future<void> checkFeatures() async {
+    if (_hasFeatures) return;
+    await _server.checkFeatures();
+    _hasFeatures = true;
+  }
 
   Future<T> getJson<T>(
     String path,
