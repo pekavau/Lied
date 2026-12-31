@@ -24,6 +24,12 @@ app-check:
     cd app && flutter test
     cd app && ./tool/check_licenses.sh
 
+# Login and sync of the app against a real server, built from this tree unless
+# another image is named. In throwaway containers; needs Docker.
+app-server-test image="lied:test-current":
+    {{ if image == "lied:test-current" { "docker build -t lied:test-current ." } else { "true" } }}
+    ./app/tool/test_with_server.sh {{image}}
+
 app-fmt:
     cd app && dart format .
 

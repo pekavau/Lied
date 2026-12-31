@@ -42,6 +42,7 @@ class LibraryController extends ChangeNotifier {
   Timer? _next;
   bool _ready = false;
   bool _refused = false;
+  bool _tooOld = false;
   bool _active = true;
   bool _disposed = false;
 
@@ -54,6 +55,10 @@ class LibraryController extends ChangeNotifier {
 
   /// The server no longer accepts the login; only the player can fix that.
   bool get loginRefused => _refused;
+
+  /// The server lacks what this app needs to sync. The music that is here
+  /// stays, and the next sync asks again.
+  bool get serverTooOld => _tooOld;
   bool get syncing => _running != null;
 
   LiedServer serverAt(Uri address) => LiedServer(address, _client, wait: wait);
@@ -78,6 +83,7 @@ class LibraryController extends ChangeNotifier {
     _login = login;
     _session = null;
     _refused = false;
+    _tooOld = false;
     _notify();
     unawaited(sync());
   }
@@ -96,6 +102,8 @@ class LibraryController extends ChangeNotifier {
       final session = _session ??= DeviceSession(serverAt(login.server), login);
       var after = _afterProblem;
       try {
+        await session.checkFeatures();
+        _tooOld = false;
         await syncLibrary(
           session: session,
           music: device.music,
@@ -107,6 +115,9 @@ class LibraryController extends ChangeNotifier {
         after = _whenUpToDate;
       } on LoginRefused {
         _refused = true;
+      } on ServerTooOld {
+        _tooOld = true;
+        after = _whenUpToDate;
       } on Exception catch (e) {
         // Shown as the time of the last sync, not as an error: there is
         // nothing a player could do about it.

@@ -34,6 +34,7 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 - `cargo sqlx prepare --check` — verifies `.sqlx/` cache matches the queries in code
 - `/v1` stays compatible: `tool/api-compat/check.sh` compares `docs/openapi.json` with the base branch and fails on a breaking change (#156); what counts, and how to make an exception, is in `docs/api-guidelines.md`
 - Docker image builds successfully (with `SQLX_OFFLINE=true`)
+- When the app or the server changes (`.github/workflows/app-server.yml`): login and sync of the app against the current server and the oldest it supports
 - When `app/`, `docs/openapi.json` or `deny.toml` changes (`.github/workflows/app.yml`): the app's format, analysis, tests and licences, and its Android, web and (unsigned) iOS builds
 
 ### Local verification
@@ -46,7 +47,8 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 A Flutter project with a version number of its own (`app/pubspec.yaml`). Its design is [`docs/app-design.md`](docs/app-design.md); the rest of this file is about the server unless it says otherwise, while workflow, commits and definition of done apply to both.
 
 - **`just app-check`** is its `just check`: format, analysis (infos are errors), tests, licences. Also `just app-run`, `just app-build` (Android), `just app-build-web`, `just app-fmt`.
-- **`app/test/fake_lied.dart`** imitates `/v1` for the tests; when `/v1` changes, it follows. `app/test/real_server_test.dart` runs login and sync against a real, empty server (`LIED_TEST_SERVER`, skipped without it).
+- **`app/test/fake_lied.dart`** imitates `/v1` for the tests; when `/v1` changes, it follows. `app/test/real_server_test.dart` runs login and sync against a real server; `just app-server-test` starts one for it (skipped in `just app-check`).
+- **The server may be older than the app.** What the app cannot do without is `LiedServer.needed`; anything else new it sends only if `GET /v1` lists it. `app/oldest_server.txt` names the oldest server supported: move it only when `needed` grows, and say so in the release notes.
 - **Flutter is pinned** in `app/pubspec.yaml` (`environment.flutter`); any other version refuses to work. Bump it like the Rust toolchain, in a PR of its own.
 - **No text in the code.** Texts live in `app/lib/l10n/app_<language>.arb`, always in every language; English is the fallback. Pinned by `test/conventions_test.dart`.
 - **Storage and login only through `Device`** (`app/lib/src/device/`), because a browser has neither a file system nor a key store. Platform code stays behind it.

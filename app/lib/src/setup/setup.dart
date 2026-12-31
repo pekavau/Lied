@@ -44,7 +44,8 @@ List<Uri> addressesFor(String typed) {
 }
 
 /// Finds the Lied server at a typed address, before anything about the user is
-/// sent. Check [LiedServer.encrypted] before sending a password.
+/// sent, and that this app can work with it. Check [LiedServer.encrypted] before
+/// sending a password.
 Future<LiedServer> findServer(
   String typed,
   LiedServer Function(Uri) serverAt,
@@ -54,12 +55,15 @@ Future<LiedServer> findServer(
     final server = serverAt(address);
     try {
       await server.check();
-      return server;
     } on Unreachable {
       // Say "not Lied" if anything answered at all.
+      continue;
     } on ServerProblem catch (e) {
       problem = e;
+      continue;
     }
+    await server.checkFeatures();
+    return server;
   }
   throw problem;
 }

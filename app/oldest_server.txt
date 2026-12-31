@@ -1,0 +1,2 @@
+# The oldest server this app supports, as a commit of this repository (#162).
+16759be9b588edf5cd98c14ab31f7aea664f2c99

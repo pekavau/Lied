@@ -6,7 +6,7 @@ import '../looks/looks_screen.dart';
 import 'library_controller.dart';
 
 /// One quiet line. Only a refused login asks for something, because only the
-/// player can fix it. Beside it the way to the colours, except over the music:
+/// player can fix it, and a server that is too old asks to pass it on. Beside it the way to the colours, except over the music:
 /// nobody needs them there.
 class SyncStatus extends StatelessWidget {
   const SyncStatus({
@@ -26,6 +26,8 @@ class SyncStatus extends StatelessWidget {
     final language = Localizations.localeOf(context).toString();
     final line = needsLogin
         ? texts.loginRefused
+        : controller.serverTooOld
+        ? texts.serverTooOld
         : controller.syncing
         ? texts.syncing
         : syncedAt == null

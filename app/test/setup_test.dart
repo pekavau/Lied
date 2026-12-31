@@ -73,7 +73,10 @@ void main() {
       final lied = FakeLied(address: 'http://lied.example');
       final server = await findServer('lied.example', using(lied.client()));
       expect(server.encrypted, isFalse);
-      expect(lied.requests, ['GET /v1/me'], reason: 'no password yet');
+      expect(lied.requests, [
+        'GET /v1/me',
+        'GET /v1',
+      ], reason: 'no password yet');
     });
 
     test('tells another website from no answer', () async {
@@ -87,6 +90,21 @@ void main() {
         findServer('lied.example', using(nothing.client())),
         throwsA(isA<Unreachable>()),
       );
+    });
+
+    test('says when the server is too old, before any password', () async {
+      for (final features in [
+        null,
+        <String>[],
+        ['deviceTokens'],
+      ]) {
+        final lied = FakeLied()..features = features;
+        await expectLater(
+          findServer('lied.example', using(lied.client())),
+          throwsA(isA<ServerTooOld>()),
+        );
+        expect(lied.requests, isNot(contains('POST /v1/tokens')));
+      }
     });
 
     test('follows no redirect', () async {

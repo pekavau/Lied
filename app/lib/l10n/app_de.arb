@@ -57,5 +57,7 @@
   "turningLandscapeTurned": "Immer quer, andersherum",
   "turningPortrait": "Immer hoch",
   "turningDevice": "Mit dem Gerät drehen",
-  "turningLarge": "Manche großen Geräte drehen trotzdem."
+  "turningLarge": "Manche großen Geräte drehen trotzdem.",
+  "setupTooOld": "Auf diesem Server läuft eine Lied-Version, die zu alt für diese App ist. Sag es der Person, die ihn betreut.",
+  "serverTooOld": "Der Server der Kapelle ist zu alt für diese App. Sag es der Person, die ihn betreut. Deine Noten bleiben hier."
 }
