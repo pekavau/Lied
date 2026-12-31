@@ -171,6 +171,15 @@ updates its server when it likes. So within `/v1` things are only added
 status and type for good. In return a client must cope with values it does not
 know: show the thing without them, or leave it out. The reader app does.
 
+**Announce what an app has to know beforehand.** The other way round, a new app
+meets an old server, and Lied refuses requests it does not know. So whatever a
+reader app *sends* that is new, an operation, a field or a parameter, gets a name in
+`Feature` (`lied/src/routes/v1.rs`), which `GET /v1` lists; one name for what
+belongs together. A new field in a response needs none: the app sees that it is
+missing. A name stays for good, and an app that finds no list assumes that the
+server has none of them. There is no version number to compare: what a name means
+holds for every build.
+
 The check sees the contract, not the behaviour: a field that keeps its name and
 type but means something else, a new sort order, or a validation that is only in
 the code breaks clients just as well. That is for the review.

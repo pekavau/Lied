@@ -346,6 +346,15 @@ content type:
 
 JSON is served under **`/v1` from day 1**; `/admin` is unversioned.
 
+**`GET /v1` lists what the server supports** (#157): `features`, by name. Every
+band runs its own server and some rarely update, so an app asks before it uses
+something newer and leaves it out where it is missing. Names instead of a version
+number, because an app would have to know which version brought what, and a build
+of one's own has no meaningful number. It answers without a login: the app asks at
+setup, before anybody types a password. That shows a stranger roughly how old
+the server is, which the public OpenAPI document does as well; the exact
+version is not in the answer, because no app needs it.
+
 Every response of every tree, errors included, carries
 `X-Clacks-Overhead: GNU Terry Pratchett` (#149).
 

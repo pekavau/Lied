@@ -88,7 +88,8 @@ fn path_item_ops(item: &utoipa::openapi::path::PathItem) -> Vec<(&'static str, &
 /// Every path we expect to find in the OpenAPI document — the canonical `/v1`
 /// surface. The equality test below asserts the spec matches this set *exactly*
 /// (both directions), so this list is the reviewed contract: adding, removing,
-/// or renaming an endpoint forces a conscious edit here.
+/// or renaming an endpoint forces a conscious edit here. If a reader app may use
+/// a new one, it also needs a `Feature` (`docs/api-guidelines.md`, section 8).
 ///
 /// Path parameter names come from the `#[utoipa::path(path = "...")]`
 /// annotations in each route module; the axum extractor names are irrelevant

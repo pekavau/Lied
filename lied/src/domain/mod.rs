@@ -99,6 +99,7 @@ macro_rules! text_enum {
         }
     };
 }
+pub(crate) use text_enum;
 
 pub mod access;
 pub mod app_password;
