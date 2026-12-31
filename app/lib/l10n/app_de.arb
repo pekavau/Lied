@@ -24,5 +24,11 @@
   "syncedAt": "Zuletzt aktualisiert: {when}",
   "neverSynced": "Noch nicht aktualisiert",
   "loginRefused": "Deine Anmeldung gilt nicht mehr. Deine Noten bleiben hier.",
-  "logInAgain": "Anmelden"
+  "logInAgain": "Anmelden",
+  "noPdf": "Kein PDF für dieses Stück",
+  "pdfArriving": "Das PDF ist noch nicht angekommen",
+  "pdfBroken": "Dieses PDF lässt sich nicht anzeigen",
+  "noPartForYou": "Keine Stimme für dich",
+  "otherPart": "Zur anderen Stimme wechseln",
+  "pageOf": "{title}, Seite {page}"
 }

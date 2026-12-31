@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'device.dart';
 import 'files.dart';
@@ -12,6 +13,8 @@ Future<Device> openDevice() async {
   return Device(
     music: FileMusicStore(Directory.fromUri(folder.resolve('music/'))),
     index: FileIndexStore(File.fromUri(folder.resolve('library.json'))),
+    reading: FileIndexStore(File.fromUri(folder.resolve('reading.json'))),
     login: const KeyStoreLogin(),
+    keepAwake: (awake) => WakelockPlus.toggle(enable: awake),
   );
 }

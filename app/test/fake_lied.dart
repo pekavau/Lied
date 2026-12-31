@@ -13,12 +13,23 @@ class FakePart {
     this.files = const {},
     this.collection = 1,
     int? voice,
+    int? item,
+    this.position,
+    this.type = 'standing',
     String? label,
   }) : voice = voice ?? number,
+       item = item ?? number,
        label = label ?? '$number';
 
   final int number;
   final int voice;
+
+  /// The piece in the collection; the same for two parts of one piece.
+  final int item;
+
+  /// Where it is not simply the next one.
+  final int? position;
+  final String type;
   final int collection;
   String label;
 
@@ -151,18 +162,18 @@ class FakeLied {
     'organization': {'id': id(1), 'name': 'Musikverein', 'slug': 'mv'},
     'collection': {
       'id': id(part.collection),
-      'name': 'Marschbuch',
-      'type': 'standing',
+      'name': part.collection == 1 ? 'Marschbuch' : 'Konzert',
+      'type': part.type,
     },
     'item': {
-      'id': id(2000 + part.number),
-      'position': parts.indexOf(part) + 1,
+      'id': id(2000 + part.item),
+      'position': part.position ?? parts.indexOf(part) + 1,
       'label': part.label,
     },
-    'arrangement': {'id': id(3000 + part.number), 'title': 'Marsch'},
+    'arrangement': {'id': id(3000 + part.item), 'title': 'Marsch ${part.item}'},
     'voice': {
       'id': id(part.voice),
-      'name': '1. Flügelhorn',
+      'name': 'Stimme ${part.voice}',
       'instrumentIds': <String>[],
     },
     'files': [

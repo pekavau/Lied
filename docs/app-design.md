@@ -2,8 +2,8 @@
 
 The app a musician plays from: on a phone at the march, on a tablet at the
 stand. This is a **draft** (December 2026) from one real-world try with other
-people's apps and a small trial of our own. So far the app logs in and
-syncs, but shows no music yet. The
+people's apps and a small trial of our own. So far the app logs in, syncs
+and shows the music; finding a piece by its number is still missing. The
 server's design is in [design.md](design.md).
 
 Each statement is one of three:
@@ -196,7 +196,9 @@ an archivist does not open the archive. The app
 
 ### Display
 
-**Proposed**
+**Proposed**, and built that way (#160) except for the images. Until there is a
+number pad, the tap in the middle leads back to the collections. Not yet tried on
+a tablet.
 
 - One page fills the screen, in either orientation: a landscape march on a phone,
   a portrait A4 page on a tablet. No toolbar while playing; everything else is
@@ -225,7 +227,11 @@ an archivist does not open the archive. The app
   for someone who will be missing. Swiping goes through one of them, and a small
   switch on the page leads to the other. The app remembers the choice for each
   piece.
-- The neighbouring pages are rendered ahead, so that turning is instant.
+- The neighbouring pages are rendered ahead, so that turning is instant: three in
+  each direction. On a Fairphone 4, 43 fast swipes through a march book showed no
+  empty page.
+- The app **reopens at the page that was open last**, and each collection where
+  it was left.
 - **Images** (after the first version): shown directly as a page, without
   converting them to PDF. Drawing a picture is the easier part of a display app,
   and the stored file stays what was scanned. Several photos of one part must

@@ -6,15 +6,17 @@ import 'library.dart';
 import 'library_controller.dart';
 
 /// What is on this device: the collections and when they were last brought up
-/// to date. Opening one comes with the playing screen (#160).
+/// to date. A tap puts one on the stand.
 class LibraryScreen extends StatelessWidget {
   const LibraryScreen({
     super.key,
     required this.controller,
+    required this.onOpen,
     required this.onLogIn,
   });
 
   final LibraryController controller;
+  final ValueChanged<String> onOpen;
   final VoidCallback onLogIn;
 
   @override
@@ -46,6 +48,7 @@ class LibraryScreen extends StatelessWidget {
                               '${parts.first.organizationName} · '
                               '${_pieces(texts, parts)}',
                             ),
+                            onTap: () => onOpen(parts.first.collectionId),
                           ),
                       ],
                     ),

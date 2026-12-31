@@ -146,8 +146,15 @@ class LibraryController extends ChangeNotifier {
 
   /// A piece is on the stand. Until [closeCollection], its pages stay as they
   /// are, and nothing disappears from its collection.
-  void openPiece(String collectionId, String itemId) =>
-      _open = (collectionId: collectionId, itemId: itemId);
+  /// The piece that was open before may change over now.
+  void openPiece(String collectionId, String itemId) {
+    final open = (collectionId: collectionId, itemId: itemId);
+    if (open == _open) return;
+    final before = _open?.collectionId == collectionId ? _visible : _latest;
+    _open = open;
+    _visible = _latest.whileOpen(before, collectionId, itemId);
+    _notify();
+  }
 
   void closeCollection() {
     _open = null;
