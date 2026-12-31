@@ -73,5 +73,25 @@
   },
   "neverSynced": "Not updated yet",
   "loginRefused": "Your login is no longer accepted. Your music stays here.",
-  "logInAgain": "Log in"
+  "logInAgain": "Log in",
+  "noPdf": "No PDF for this piece",
+  "pdfArriving": "The PDF has not arrived yet",
+  "pdfBroken": "This PDF cannot be shown",
+  "noPartForYou": "No part for you",
+  "@noPartForYou": {
+    "description": "In place of a piece, or several in a row, the player has no part in."
+  },
+  "otherPart": "Switch to the other part",
+  "pageOf": "{title}, page {page}",
+  "@pageOf": {
+    "description": "Read out for a page of music.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "page": {
+        "type": "int"
+      }
+    }
+  }
 }

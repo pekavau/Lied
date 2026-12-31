@@ -8,11 +8,23 @@ import 'dart:typed_data';
 /// interfaces, so that a web version can bring its own (`docs/app-design.md`,
 /// Technology).
 class Device {
-  const Device({required this.music, required this.index, required this.login});
+  const Device({
+    required this.music,
+    required this.index,
+    required this.reading,
+    required this.login,
+    required this.keepAwake,
+  });
 
   final MusicStore music;
   final IndexStore index;
+
+  /// Where the player was.
+  final IndexStore reading;
   final LoginStore login;
+
+  /// Keeps the screen on, or lets it go dark again.
+  final Future<void> Function(bool awake) keepAwake;
 }
 
 /// The music files on this device, by the id the server gives them. An id
@@ -29,8 +41,8 @@ abstract interface class MusicStore {
   Future<void> remove(String id);
 }
 
-/// What the music on this device is: collections, numbers, titles. One text,
-/// which only the library knows how to read.
+/// One text the app keeps: what the music on this device is, or where the
+/// player was. Only its owner knows how to read it.
 abstract interface class IndexStore {
   Future<String?> read();
 

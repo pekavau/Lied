@@ -44,6 +44,7 @@ class Part {
     required this.voiceName,
     required this.files,
     this.shown = const [],
+    this.keptAfter,
   });
 
   factory Part.fromJson(Map<String, dynamic> json) {
@@ -100,7 +101,16 @@ class Part {
   /// has not arrived: then it is what the player had before.
   final List<PartFile> shown;
 
-  Part showing(List<PartFile> shown) => Part(
+  /// Set for a part that is gone on the server and stays only while its
+  /// collection is open: the piece it came after, or '' if it was the first.
+  /// Its [position] means nothing any more.
+  final String? keptAfter;
+
+  Part showing(List<PartFile> shown) => _with(shown, keptAfter);
+
+  Part keep({required String after}) => _with(shown, after);
+
+  Part _with(List<PartFile> shown, String? keptAfter) => Part(
     id: id,
     organizationId: organizationId,
     organizationName: organizationName,
@@ -116,6 +126,7 @@ class Part {
     voiceName: voiceName,
     files: files,
     shown: shown,
+    keptAfter: keptAfter,
   );
 
   Map<String, dynamic> toJson() => {
@@ -183,6 +194,32 @@ class Library {
   Library synced(DateTime at) =>
       Library(parts: parts, revision: revision, syncedAt: at);
 
+  /// The pieces of a collection in running order, each with all its parts. The
+  /// server closes the gap a removed piece leaves, so one that is kept has no
+  /// position of its own and stays behind the piece it came after.
+  List<List<Part>> piecesOf(String collectionId) {
+    final all = <String, List<Part>>{};
+    for (final part in parts) {
+      if (part.collectionId == collectionId) {
+        (all[part.itemId] ??= []).add(part);
+      }
+    }
+    // A piece may keep one part and still have another: that one leads.
+    final here = [
+      for (final piece in all.values)
+        if (piece.first.keptAfter == null) piece,
+    ]..sort((a, b) => a.first.position.compareTo(b.first.position));
+    for (final piece in all.values) {
+      final after = piece.first.keptAfter;
+      if (after == null) continue;
+      here.insert(
+        here.indexWhere((other) => other.first.itemId == after) + 1,
+        piece,
+      );
+    }
+    return here;
+  }
+
   /// The files this library opens.
   Set<String> get shownIds => {
     for (final part in parts)
@@ -236,14 +273,20 @@ class Library {
         if (part.itemId == itemId && part.shown.isNotEmpty)
           part.voiceId: part.shown,
     };
+    var after = '';
+    final gone = <Part>[];
+    for (final piece in before.piecesOf(collectionId)) {
+      for (final part in piece) {
+        if (!now.contains(place(part))) gone.add(part.keep(after: after));
+      }
+      after = piece.first.itemId;
+    }
     List<PartFile>? kept(Part part) =>
         part.itemId == itemId ? open[part.voiceId] : null;
     return Library(
       parts: [
         for (final part in parts) part.showing(kept(part) ?? part.shown),
-        for (final part in before.parts)
-          if (part.collectionId == collectionId && !now.contains(place(part)))
-            part,
+        ...gone,
       ],
       revision: revision,
       syncedAt: syncedAt,

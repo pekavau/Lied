@@ -45,8 +45,8 @@ CI enforces these gates on every PR, and all must pass before merge:
 - the Docker image builds
 
 The reader app in `app/` is a Flutter project with checks of its own. You need
-the Flutter version pinned in `app/pubspec.yaml` (and the Android SDK to build
-it), but none of that for work on the server:
+the Flutter version pinned in `app/pubspec.yaml` and `clang` (and the Android SDK
+to build it), but none of that for work on the server:
 
 ```bash
 just app-check    # format + analyze + test + licences

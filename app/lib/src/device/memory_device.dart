@@ -4,10 +4,12 @@ import 'device.dart';
 
 /// A [Device] that forgets everything when the app ends. For tests, and for the
 /// web version, which keeps nothing.
-Device memoryDevice() => Device(
+Device memoryDevice({Future<void> Function(bool)? keepAwake}) => Device(
   music: _MemoryMusicStore(),
   index: _MemoryIndexStore(),
+  reading: _MemoryIndexStore(),
   login: _MemoryLoginStore(),
+  keepAwake: keepAwake ?? (_) async {},
 );
 
 class _MemoryMusicStore implements MusicStore {
