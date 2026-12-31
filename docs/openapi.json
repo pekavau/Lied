@@ -15,11 +15,11 @@
         "tags": [
           "meta"
         ],
-        "summary": "API version",
+        "summary": "API version and features",
         "operationId": "version",
         "responses": {
           "200": {
-            "description": "Current API version",
+            "description": "API version and features",
             "content": {
               "application/json": {
                 "schema": {
@@ -15912,6 +15912,14 @@
         ],
         "description": "Response from `POST /v1/app-passwords` — includes the plaintext token\nshown exactly once."
       },
+      "Feature": {
+        "type": "string",
+        "description": "Something a client must know the server has before relying on it (#157).\nHow to add one: `docs/api-guidelines.md`, section 8.",
+        "enum": [
+          "deviceTokens",
+          "partsRevision"
+        ]
+      },
       "File": {
         "type": "object",
         "description": "Metadata about a stored file (score or voice).",
@@ -17700,11 +17708,19 @@
       "VersionInfo": {
         "type": "object",
         "required": [
-          "apiVersion"
+          "apiVersion",
+          "features"
         ],
         "properties": {
           "apiVersion": {
             "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            },
+            "description": "What this server can do beyond the first `/v1`, by name. A client asks\nhere before it uses such a feature, because this server refuses requests\nit does not know. Ignore names you do not know; names are never taken\naway. A server that does not send the list has none of them."
           }
         }
       },

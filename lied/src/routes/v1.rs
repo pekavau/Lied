@@ -38,21 +38,45 @@ use crate::state::AppState;
 #[serde(rename_all = "camelCase")]
 struct VersionInfo {
     api_version: &'static str,
+    /// What this server can do beyond the first `/v1`, by name. A client asks
+    /// here before it uses such a feature, because this server refuses requests
+    /// it does not know. Ignore names you do not know; names are never taken
+    /// away. A server that does not send the list has none of them.
+    features: &'static [Feature],
 }
 
-/// Return the current API version string.
+crate::domain::text_enum! {
+    /// Something a client must know the server has before relying on it (#157).
+    /// How to add one: `docs/api-guidelines.md`, section 8.
+    pub enum Feature {
+        /// `POST /v1/tokens` takes an app password and returns a token that
+        /// reads only the user's own parts (`scope`: `device`).
+        DeviceTokens = "deviceTokens",
+        /// `GET /v1/me/parts` has a `revision` for the whole list and the `size`
+        /// of each file, so that a client can sync from it.
+        PartsRevision = "partsRevision",
+    }
+}
+
+/// Which API this is and what the server supports. Needs no login, so that a
+/// client can ask before anybody types a password. To tell a Lied server from
+/// any other, look at the `type` of a refused request, such as `GET /v1/me`
+/// without a login: it starts with `https://lied/errors/`, on every version.
 #[utoipa::path(
     get,
     path = "/",
     tag = "meta",
-    summary = "API version",
+    summary = "API version and features",
     security(),
     responses(
-        (status = 200, description = "Current API version", body = VersionInfo),
+        (status = 200, description = "API version and features", body = VersionInfo),
     )
 )]
 async fn version() -> Json<VersionInfo> {
-    Json(VersionInfo { api_version: "v1" })
+    Json(VersionInfo {
+        api_version: "v1",
+        features: Feature::ALL,
+    })
 }
 
 // ── Instruments ─────────────────────────────────────────────────────────────

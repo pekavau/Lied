@@ -223,3 +223,19 @@ async fn declared_parameters_and_an_empty_query_pass_through() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {body}");
     }
 }
+
+/// #157: what an app asks before anybody typed a password. The names are the
+/// contract: one that is gone would take a feature away from installed apps.
+#[tokio::test]
+async fn the_root_lists_the_features_without_a_login() {
+    let app = app();
+    let (status, body) = send(&app, "GET", "/v1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "apiVersion": "v1",
+            "features": ["deviceTokens", "partsRevision"],
+        })
+    );
+}

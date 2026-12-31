@@ -517,7 +517,8 @@ installed cannot be fixed from here:
 
 1. Done (#156): a CI check that fails on a breaking change
    ([api-guidelines.md](api-guidelines.md#8-do-not-break-installed-apps)).
-2. A way for the app to ask the server for its version and what it supports.
+2. Done on the server (#157): `GET /v1` lists the features a server has, by name,
+   without a login. The app does not ask yet (#162).
 3. A CI run of the app against an older server release, not only the current one.
 
 ## Repository and releases
