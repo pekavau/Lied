@@ -1,0 +1,27 @@
+name: lied_app
+description: Lied reader app, the sheet music a musician plays from.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.4
+  # Pinned like the Rust toolchain: any other version is refused by
+  # `flutter pub get`, and CI installs this one.
+  flutter: 3.50.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3
+  material_ui: ^1.14.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  generate: true
