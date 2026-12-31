@@ -87,8 +87,8 @@ understands the music (principle 1).
 **Proposed.** Small enough to replace the sync app and the PDF reader for the
 march book, and nothing more:
 
-- **Set up once** by scanning a QR code from Lied's *App passwords* page;
-  typing address, username and app password remains possible.
+- **Set up once**, without the console: scan the band's QR code or type the
+  address, then log in; see *Login and safety*.
 - **Sync by itself** whenever the server can be reached. No folders, no tasks.
 - **Pick a collection**, grouped by band if the player has several (UC-14): two
   bands may both have a "Marschbuch". With only one collection, open it directly.
@@ -112,6 +112,7 @@ order.
 2. [Playing another part](#playing-another-part), and scanned images (PNG, JPEG),
    see *Display*.
 3. [The conductor's view](#the-conductors-view).
+4. [Working on the archive](#working-on-the-archive), the largest step.
 
 **Later, not in the first version:** private library, files that are only on the
 device, acknowledging parts, the principal's coverage view, page-turn pedals.
@@ -358,6 +359,34 @@ like a Frühschoppen or when there is no full score.
 Until then, a conductor who reads a leading part can have it assigned, which works
 from the first version on, with that effect on the coverage report.
 
+### Working on the archive
+
+**Decided**, as the direction and not as a first step: the console becomes a tool
+for the administrator. What archivists and conductors do every day moves into the
+app as far as possible, perhaps as a mode of its own. This replaces the earlier
+decision that the app is only for reading music.
+
+**Proposed**
+
+- **Two modes, strictly apart.** *Playing* stays as simple as described here, and
+  *Working* appears only for people whose role has something to do there. A
+  player never sees it, and nobody changes the archive from the stand by accident.
+- **Step by step**, each useful by itself, starting where a phone or tablet is
+  better than a PC:
+  1. Before and during a rehearsal: assign a part, see the coverage, write
+     instructions.
+  2. The conductor plans: search the archive, build and reorder a program.
+  3. The archivist files: add pieces and parts, photograph or scan sheets.
+- **The server is mostly ready.** `/v1` already covers pieces, voices, files,
+  collections, assignments, coverage and tags, with the same roles as the console.
+- **A login of its own.** The device login must not grow into this: a lost phone
+  would open the archive after all. Working asks for the account password and
+  forgets the login after a while.
+- **It needs a connection.** Playing works offline, working does not, so that two
+  people cannot change the same thing without knowing of each other.
+- The console keeps what it can do until the app has replaced it, but new
+  everyday features go into the app.
+
 ### Languages
 
 **Proposed**
@@ -373,18 +402,22 @@ from the first version on, with that effect on the coverage report.
 - **What the band entered is not translated:** titles, collection names, and the
   names of the parts ("1. Flügelhorn in B").
 - **The console** is English only, and its texts are written in the code.
-  Translating it is work of its own, independent of the app. The *App passwords*
-  page comes first, because every player has to pass through it. The names of the
-  instruments are English too, in the database, and belong to that work.
+  Once it is a tool for the administrator only, translating it matters little. The
+  names of the instruments are English too, in the database; the app needs them
+  translated when archivists work with it.
 
 ### Login and safety
 
 **Proposed**
 
-- The device holds an app password, never the account password, in the
-  platform's key store. Losing the device means revoking one entry.
-- The QR code carries address, username and the new app password. It is shown
-  once, like the password itself.
+- **Players never need the console.** They log in to the app once with username and
+  account password. The app creates an app password for this device with it
+  (`POST /v1/app-passwords`, exists) and does not keep the account password.
+  Entering an app password made in the console remains possible.
+- The device holds only that app password, in the platform's key store. Losing the
+  device means revoking one entry.
+- **The band's QR code** carries only the address. It is the same for everyone and
+  no secret, so it can hang in the rehearsal room.
 - Plain `http` has to work, since bands run Lied in their own network; the app
   says once that the connection is not encrypted. iOS refuses plain `http` by
   default, so the app has to declare the exception.
@@ -483,6 +516,11 @@ Things to know:
    Proposed: no, until someone needs it.
 8. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
    for those who read it elsewhere?
+9. **Who is the administrator** that keeps the console: only the system admin, or
+   the owner of a band too, for members and settings?
+10. **Working at a PC:** entering a whole march book is easier with a keyboard and
+    a large screen. Flutter can also build for the web, and Lied could serve that
+    itself. Is it good enough there?
 
 ## Notes from real events
 
