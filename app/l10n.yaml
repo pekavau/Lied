@@ -1,0 +1,10 @@
+# The app's texts. English is the template and the fallback for every language
+# without a file of its own; another language is another app_<code>.arb.
+arb-dir: lib/l10n
+template-arb-file: app_en.arb
+output-dir: lib/l10n/generated
+output-localization-file: texts.dart
+output-class: Texts
+preferred-supported-locales: [en]
+nullable-getter: false
+format: true

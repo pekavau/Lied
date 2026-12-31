@@ -1,0 +1,17 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  exclude:
+    - build/**
+    - lib/l10n/generated/**
+    - android/**
+    - ios/**
+    - web/**
+
+linter:
+  rules:
+    unawaited_futures: true

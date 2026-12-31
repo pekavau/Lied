@@ -1,0 +1,11 @@
+{
+  "@@locale": "en",
+  "appTitle": "Lied",
+  "@appTitle": {
+    "description": "The app's name, as the system's app switcher shows it."
+  },
+  "libraryEmpty": "No music on this device yet.",
+  "@libraryEmpty": {
+    "description": "Shown instead of the collections while nothing has been synced."
+  }
+}
