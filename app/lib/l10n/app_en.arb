@@ -7,5 +7,71 @@
   "libraryEmpty": "No music on this device yet.",
   "@libraryEmpty": {
     "description": "Shown instead of the collections while nothing has been synced."
-  }
+  },
+  "setupTitle": "Connect to your band",
+  "@setupTitle": {
+    "description": "Heading of the setup."
+  },
+  "setupAddress": "Address",
+  "@setupAddress": {
+    "description": "The address of the band's Lied server."
+  },
+  "setupUsername": "Username",
+  "setupPassword": "Password",
+  "setupPasswordHint": "Your account password or an app password. The account password is not kept.",
+  "setupConnect": "Connect",
+  "@setupConnect": {
+    "description": "Button that finishes the setup."
+  },
+  "setupFillIn": "Please fill in all three.",
+  "setupUnreachable": "Nothing answers at this address. Check it and your connection.",
+  "setupNotLied": "This address is not a Lied server.",
+  "setupRefused": "Username or password is wrong.",
+  "setupBusy": "Too many logins at the moment. Try again in a minute.",
+  "setupFailed": "That did not work. Try again later, or ask whoever looks after Lied in your band.",
+  "unencryptedTitle": "Not encrypted",
+  "unencryptedText": "The connection to {host} is not encrypted. Others in the same network could read your password. Continue only in a network you trust.",
+  "@unencryptedText": {
+    "description": "Asked once, before the password is sent.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "cancel": "Cancel",
+  "continueAnyway": "Continue",
+  "pieces": "{count, plural, =1{1 piece} other{{count} pieces}}",
+  "@pieces": {
+    "description": "Size of a collection.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "piecesArriving": "{here} of {count} pieces here",
+  "@piecesArriving": {
+    "description": "A collection that is still being downloaded.",
+    "placeholders": {
+      "here": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncing": "Updating…",
+  "syncedAt": "Last updated: {when}",
+  "@syncedAt": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "neverSynced": "Not updated yet",
+  "loginRefused": "Your login is no longer accepted. Your music stays here.",
+  "logInAgain": "Log in"
 }

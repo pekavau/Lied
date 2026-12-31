@@ -8,9 +8,10 @@ import 'dart:typed_data';
 /// interfaces, so that a web version can bring its own (`docs/app-design.md`,
 /// Technology).
 class Device {
-  const Device({required this.music, required this.login});
+  const Device({required this.music, required this.index, required this.login});
 
   final MusicStore music;
+  final IndexStore index;
   final LoginStore login;
 }
 
@@ -26,6 +27,15 @@ abstract interface class MusicStore {
   Future<void> write(String id, Uint8List content);
 
   Future<void> remove(String id);
+}
+
+/// What the music on this device is: collections, numbers, titles. One text,
+/// which only the library knows how to read.
+abstract interface class IndexStore {
+  Future<String?> read();
+
+  /// Replaces the index completely or not at all.
+  Future<void> write(String index);
 }
 
 /// The login this device uses to reach the band's server.

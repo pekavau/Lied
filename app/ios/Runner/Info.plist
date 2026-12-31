@@ -11,6 +11,8 @@
 		<string>en</string>
 		<string>de</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lied gets your music from your band's server, which may run in this network.</string>
 	<key>CFBundleDisplayName</key>
 	<string>Lied</string>
 	<key>CFBundleExecutable</key>

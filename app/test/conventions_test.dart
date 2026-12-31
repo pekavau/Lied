@@ -23,13 +23,19 @@ void main() {
   });
 
   test('no text is written in the code', () {
-    // A string literal with a letter in it, given to a widget that shows it.
+    // A string literal with a letter of its own in it, given to a widget that shows it.
     final literal = RegExp(
       r'''(\bText(\.rich)?\(|\b(title|label|labelText|hintText|helperText|errorText|tooltip|message|semanticLabel):)\s*(const\s+)?r?['"][^'"]*[A-Za-z]''',
     );
-    expect(literal.hasMatch("Text('Open')"), isTrue);
-    expect(literal.hasMatch("Text(\n  'Open',\n)"), isTrue);
-    expect(literal.hasMatch('Text(Texts.of(context).open)'), isFalse);
+    // Names of variables are not text.
+    String withoutVariables(String code) =>
+        code.replaceAll(RegExp(r'\$\{[^}]*\}|\$\w+'), '');
+    bool hasText(String code) => literal.hasMatch(withoutVariables(code));
+    expect(hasText("Text('Open')"), isTrue);
+    expect(hasText("Text(\n  'Open',\n)"), isTrue);
+    expect(hasText(r"Text('$count pieces')"), isTrue);
+    expect(hasText(r"Text('${part.label} · $title')"), isFalse);
+    expect(hasText('Text(Texts.of(context).open)'), isFalse);
 
     final offenders = [
       for (final file in Directory(
@@ -37,7 +43,9 @@ void main() {
       ).listSync(recursive: true).whereType<File>())
         if (file.path.endsWith('.dart') &&
             !file.path.startsWith('lib/l10n/generated/'))
-          for (final match in literal.allMatches(file.readAsStringSync()))
+          for (final match in literal.allMatches(
+            withoutVariables(file.readAsStringSync()),
+          ))
             '${file.path}: ${match[0]}',
     ];
     expect(offenders, isEmpty, reason: 'put it into lib/l10n/app_*.arb');

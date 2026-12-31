@@ -45,6 +45,7 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 A Flutter project with a version number of its own (`app/pubspec.yaml`). Its design is [`docs/app-design.md`](docs/app-design.md); the rest of this file is about the server unless it says otherwise, while workflow, commits and definition of done apply to both.
 
 - **`just app-check`** is its `just check`: format, analysis (infos are errors), tests, licences. Also `just app-run`, `just app-build` (Android), `just app-build-web`, `just app-fmt`.
+- **`app/test/fake_lied.dart`** imitates `/v1` for the tests; when `/v1` changes, it follows. `app/test/real_server_test.dart` runs login and sync against a real, empty server (`LIED_TEST_SERVER`, skipped without it).
 - **Flutter is pinned** in `app/pubspec.yaml` (`environment.flutter`); any other version refuses to work. Bump it like the Rust toolchain, in a PR of its own.
 - **No text in the code.** Texts live in `app/lib/l10n/app_<language>.arb`, always in every language; English is the fallback. Pinned by `test/conventions_test.dart`.
 - **Storage and login only through `Device`** (`app/lib/src/device/`), because a browser has neither a file system nor a key store. Platform code stays behind it.
