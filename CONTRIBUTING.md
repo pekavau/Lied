@@ -44,6 +44,15 @@ CI enforces these gates on every PR, and all must pass before merge:
 - `cargo sqlx prepare --check` — the committed `.sqlx/` offline cache is in sync
 - the Docker image builds
 
+The reader app in `app/` is a Flutter project with checks of its own. You need
+the Flutter version pinned in `app/pubspec.yaml` (and the Android SDK to build
+it), but none of that for work on the server:
+
+```bash
+just app-check    # format + analyze + test + licences
+just app-run      # on a connected device
+```
+
 A few project-specific rules worth knowing up front:
 
 - **SQL goes through `sqlx::query!` / `query_as!`** (compile-time-checked,

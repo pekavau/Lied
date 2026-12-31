@@ -303,7 +303,7 @@ Lied is built in phases; the data model already accommodates the later ones.
   desktop personas, plus real archive search (full-text + fuzzy), the
   section-coverage check, and global-annotation authoring.
 - **Phase 3+ — planned.** A dedicated musician/reader app
-  ([first design draft](docs/app-design.md)); format conversion pipelines (LilyPond ⇄ MusicXML → PDF) and OMR; automated
+  ([design](docs/app-design.md), begun in `app/`, not usable yet); format conversion pipelines (LilyPond ⇄ MusicXML → PDF) and OMR; automated
   distribution (email/sync); OIDC/SSO; and an MCP server over the API.
 
 Explicitly **out of scope** (integrate, don't reinvent): notation editing,
