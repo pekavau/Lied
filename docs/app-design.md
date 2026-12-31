@@ -1,9 +1,9 @@
 # Lied reader app — design
 
 The app a musician plays from: on a phone at the march, on a tablet at the
-stand. This is a **first draft** (December 2026) from one real-world try with
-other people's apps; nothing is built. The server's design is in
-[design.md](design.md).
+stand. This is a **draft** (December 2026) from one real-world try with other
+people's apps and a small trial of our own; the app itself is not built. The
+server's design is in [design.md](design.md).
 
 Each statement is one of three:
 
@@ -71,10 +71,13 @@ really differs has to be tried out.
 
 | Context | Way to the piece | Also needs |
 |---|---|---|
-| Concert program | opens at the first piece, then swiping | |
-| Standing collection | number pad | |
-| Rehearsal | number or title, in any order | paging back quickly, [another part](#playing-another-part) |
-| Practice | search by title across all collections | private library (later) |
+| Concert program | choosing it opens the first piece, then swiping | |
+| Standing collection | choosing it opens the number pad | |
+| Rehearsal | number or title, in any order | paging back quickly; later [another part](#playing-another-part) and markings (UC-15, UC-16) |
+| Practice | search by title across all collections | later the private library |
+
+Starting the app again leads back to the page that was open last, in every
+context.
 
 The player finds the bar or letter by eye. Jumping to it would need an app that
 understands the music (principle 1).
@@ -87,8 +90,8 @@ march book, and nothing more:
 - **Set up once** by scanning a QR code from Lied's *App passwords* page;
   typing address, username and app password remains possible.
 - **Sync by itself** whenever the server can be reached. No folders, no tasks.
-- **Pick a collection**, see its pieces in order with number and title. With
-  only one collection, open it directly.
+- **Pick a collection**, grouped by band if the player has several (UC-14): two
+  bands may both have a "Marschbuch". With only one collection, open it directly.
 - **Swipe** from page to page and on to the next piece (**decided**).
 - **Jump to a number** (UC-18), or find a piece by its title; see *Finding a
   piece*.
@@ -183,13 +186,13 @@ an archivist does not open the archive. The app
 **Proposed**
 
 - One page fills the screen, in either orientation: a landscape march on a phone,
-  a portrait A4 page on a tablet. No toolbar while playing; a
-  tap in the middle shows it.
+  a portrait A4 page on a tablet. No toolbar while playing; everything else is
+  behind a tap in the middle, see *Finding a piece*.
 - Swipe left and right turns. The last page of a piece leads to the first of the
   next; number and title appear briefly on entering another piece.
 - With more than one collection on the device, the collection's name stands in
-  front of the number. The app can tell by itself, so there is no setting. To be
-  tried out.
+  front of the number, and with more than one band the band's name too. The app
+  can tell by itself, so there is no setting. To be tried out.
 - **No zoom** (**decided**, for now). Nobody can move a page around while playing;
   zoom would only help together with an app that listens and moves the page, which
   is not wanted (principle 1). It worked well in the trial, so it can be added if
@@ -199,8 +202,17 @@ an archivist does not open the archive. The app
 - A piece without a PDF, or whose PDF has not arrived yet, still has its place:
   number, title and "No PDF for this piece". Left out silently, the player would
   swipe to the wrong piece without noticing.
+- The same holds for a **piece the player has no part in**. The sync list leaves
+  it out, so that nobody learns what they do not play, but its place shows as a
+  gap in `position`, which the server keeps dense. The app shows "No part for
+  you" there, in a program with the number, and one such page for several
+  missing pieces in a row. Pieces missing at the end cannot be noticed this way.
+- **Two parts in one piece** are one place, not two: a player may hold both the
+  trumpet and the flugelhorn part (UC-19), or a second part assigned in advance
+  for someone who will be missing. Swiping goes through one of them, and a small
+  switch on the page leads to the other. The app remembers the choice for each
+  piece.
 - The neighbouring pages are rendered ahead, so that turning is instant.
-- The app reopens where it was left.
 - **Images** (after the first version): shown directly as a page, without
   converting them to PDF. Drawing a picture is the easier part of a display app,
   and the stored file stays what was scanned. Several photos of one part must
@@ -212,9 +224,12 @@ an archivist does not open the archive. The app
 
 **Proposed**
 
-- A tap in the middle of the page opens a **number pad** with large keys.
+- A tap in the middle of the page opens a **number pad** with large keys. The same
+  screen leads to the list, the other collections and the time of the last sync.
 - The title appears while typing, and "Open" confirms: `4` may be the start of
   `41`.
+- A number that is not on the device says "No part for you, or no such number":
+  the app cannot tell the two apart.
 - No letter keys. If there is a `12a`, typing `12` offers `12` and `12a`.
 - The list of all pieces is one tap away, with a search by title.
 
@@ -234,7 +249,7 @@ a rehearsal.
   day. It is clearly marked as not the player's own. Swiping on leads back to
   the player's own parts.
 - **The band decides**, and need not open its whole archive for it.
-  `musicians_read_archive`, on or off today, becomes a setting with three levels:
+  The owner chooses between three levels:
 
   | Musicians read | |
   |---|---|
@@ -242,9 +257,17 @@ a rehearsal.
   | **all parts of the pieces they play** | new; not the full score, and no other piece is visible |
   | the whole archive | as today |
 
+  On `/v1` the middle level is a **new field** next to `musiciansReadArchive`.
+  Turning that one from on/off into three values would break the contract
+  (*Versions*). Like today's rule it applies to `/v1` and WebDAV alike;
+  `/my-parts/` keeps to the player's own parts.
+- **Personal annotations and licensing details are not part of it**, as with the
+  open archive.
 - **The device login has to be widened** for it, deliberately and no further than
   the middle level, even where the whole archive is open: a lost phone then opens
-  all parts of the pieces its owner plays, and still not the archive.
+  all parts of the pieces its owner plays, and still not the archive. The band's
+  setting counts for a device whatever its owner's role, so an archivist's phone
+  opens no more than a musician's.
 
 ### Login and safety
 
@@ -296,7 +319,7 @@ installed cannot be fixed from here:
 
 **Decided:** Android is built and released. iOS stays a **theoretical version**
 for now: nothing is done that rules it out, but it is neither tested on devices
-nor released. **Proposed: Flutter**, one code base for both.
+nor released. **Decided: Flutter**, one code base for both.
 
 | | For | Against |
 |---|---|---|
@@ -348,6 +371,16 @@ Things to know:
 7. **Other parts:** is "all parts of the pieces they play" a level archivists
    agree to? If their concern is any part reaching someone it was not assigned
    to, only assigning in advance is left.
+8. **Guests:** may a substitute open other parts too? The open archive never
+   widens what a guest reads, but in a rehearsal they may have to cover as well.
+   Proposed: no, until someone needs it.
+9. **The conductor:** design.md counts the conductor in performance among this
+   app's users, but the app reads assigned parts only, and a full score cannot be
+   assigned. A conductor who does not play sees nothing. Is a score view a later
+   version of this app, or is it left to other apps over WebDAV?
+10. **Markings:** on paper, players pencil in breath marks, cuts and what the
+    conductor says (UC-15, UC-16). How soon after the first version does the app
+    need this before it can replace paper in a rehearsal?
 
 ## Notes from real events
 
