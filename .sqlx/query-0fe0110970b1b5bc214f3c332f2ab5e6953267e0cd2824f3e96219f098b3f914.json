@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO organization (id, name, slug, created_by)\n        VALUES ($1, $2, $3, $4)\n        RETURNING\n            id, name, slug, musicians_read_archive,\n            created_at as \"created_at: DateTime<Utc>\",\n            updated_at as \"updated_at: DateTime<Utc>\",\n            created_by\n        ",
+  "query": "\n        INSERT INTO organization (id, name, slug, created_by)\n        VALUES ($1, $2, $3, $4)\n        RETURNING\n            id, name, slug, musicians_read_archive, accent_color,\n            created_at as \"created_at: DateTime<Utc>\",\n            updated_at as \"updated_at: DateTime<Utc>\",\n            created_by\n        ",
   "describe": {
     "columns": [
       {
@@ -25,16 +25,21 @@
       },
       {
         "ordinal": 4,
+        "name": "accent_color",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
         "name": "created_at: DateTime<Utc>",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "updated_at: DateTime<Utc>",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "created_by",
         "type_info": "Uuid"
       }
@@ -52,10 +57,11 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "4a666138841021a5d9f787a3503acc1588e33edf6d9f1f57f4a9fc3f76cada5f"
+  "hash": "0fe0110970b1b5bc214f3c332f2ab5e6953267e0cd2824f3e96219f098b3f914"
 }

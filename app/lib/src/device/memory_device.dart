@@ -8,6 +8,7 @@ Device memoryDevice({Future<void> Function(bool)? keepAwake}) => Device(
   music: _MemoryMusicStore(),
   index: _MemoryIndexStore(),
   reading: _MemoryIndexStore(),
+  looks: _MemoryIndexStore(),
   login: _MemoryLoginStore(),
   keepAwake: keepAwake ?? (_) async {},
 );

@@ -1983,7 +1983,7 @@ async fn musicians_see_the_whole_tree_only_when_the_org_opens_its_archive() {
     assert_eq!(statuses, [200, 404, 404, 404, 404]);
 
     // ── the owner opens the archive ──
-    lied::domain::organization::set_musicians_read_archive(&ctx.pool, org, None, true)
+    lied::domain::organization::update_settings(&ctx.pool, org, None, &open_archive())
         .await
         .unwrap()
         .expect("org");
@@ -2063,7 +2063,7 @@ async fn personal_annotations_follow_the_part_not_the_archive() {
     let sub = seed_user(&ctx.pool, org, "sub", None).await;
     assign(&ctx.pool, org, alpha, flute, regular.id).await;
     assign(&ctx.pool, org, alpha, flute, sub.id).await;
-    lied::domain::organization::set_musicians_read_archive(&ctx.pool, org, None, true)
+    lied::domain::organization::update_settings(&ctx.pool, org, None, &open_archive())
         .await
         .unwrap()
         .expect("org");
@@ -2534,4 +2534,11 @@ async fn a_part_without_stored_content_is_left_out() {
         get_status(&ctx, &format!("{dir}/001-bolero.pdf"), &anna).await,
         404
     );
+}
+
+fn open_archive() -> lied::domain::organization::OrgSettings {
+    lied::domain::organization::OrgSettings {
+        musicians_read_archive: true,
+        accent_color: None,
+    }
 }

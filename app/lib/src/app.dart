@@ -8,13 +8,14 @@ import 'finding/finder_screen.dart';
 import 'finding/search.dart';
 import 'library/library_controller.dart';
 import 'library/library_screen.dart';
+import 'looks/looks.dart';
+import 'looks/theme.dart';
 import 'playing/music_mode.dart';
 import 'playing/pdf.dart';
 import 'playing/pdfrx_reader.dart';
 import 'playing/playing_screen.dart';
 import 'playing/reading_state.dart';
 import 'setup/setup_screen.dart';
-import 'theme.dart';
 
 /// The Lied reader app. Design: `docs/app-design.md`.
 class LiedApp extends StatefulWidget {
@@ -35,6 +36,7 @@ class LiedApp extends StatefulWidget {
 class _LiedAppState extends State<LiedApp> {
   late final AppLifecycleListener _lifecycle;
   late final _reading = ReadingState(widget.controller.device.reading);
+  late final _looks = Looks(widget.controller.device.looks);
 
   /// The collection on the stand.
   String? _playing;
@@ -54,6 +56,7 @@ class _LiedAppState extends State<LiedApp> {
   }
 
   Future<void> _start() async {
+    await _looks.load();
     await _reading.load();
     // Known before the library is, so that the first thing shown is the page
     // that was open last.
@@ -133,18 +136,28 @@ class _LiedAppState extends State<LiedApp> {
   void dispose() {
     _lifecycle.dispose();
     widget.controller.dispose();
+    _looks.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) => LooksScope(
+    looks: _looks,
+    child: Builder(builder: _app),
+  );
+
+  Widget _app(BuildContext context) => MaterialApp(
     onGenerateTitle: (context) => Texts.of(context).appTitle,
     localizationsDelegates: Texts.localizationsDelegates,
     supportedLocales: Texts.supportedLocales,
     navigatorKey: _navigator,
-    // Follows the device. The music itself is always black on white.
-    theme: liedTheme(Brightness.light),
-    darkTheme: liedTheme(Brightness.dark),
+    // What belongs to a band has its colour ([BandColors]).
+    theme: liedTheme(Brightness.light, LooksScope.of(context).colorFor(null)),
+    darkTheme: liedTheme(
+      Brightness.dark,
+      LooksScope.of(context).colorFor(null),
+    ),
+    themeMode: LooksScope.of(context).mode,
     builder: (context, child) => AnnotatedRegion(
       // The clock and the battery must stay readable, too.
       value: Theme.brightnessOf(context) == Brightness.dark

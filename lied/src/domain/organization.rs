@@ -25,6 +25,9 @@ pub struct Organization {
     /// Musicians read the whole archive, not only their assigned parts
     /// (#119); see [`crate::domain::access::ReadScope`].
     pub musicians_read_archive: bool,
+    /// The reader app's colour for this org, `#rrggbb` in lowercase; `None`
+    /// is Lied's own (#168).
+    pub accent_color: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
@@ -68,7 +71,7 @@ pub async fn create(
         INSERT INTO organization (id, name, slug, created_by)
         VALUES ($1, $2, $3, $4)
         RETURNING
-            id, name, slug, musicians_read_archive,
+            id, name, slug, musicians_read_archive, accent_color,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by
@@ -87,6 +90,7 @@ pub async fn create(
         name: row.name,
         slug: row.slug,
         musicians_read_archive: row.musicians_read_archive,
+        accent_color: row.accent_color,
         created_at: row.created_at,
         updated_at: row.updated_at,
         created_by: row.created_by,
@@ -98,7 +102,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Organization>,
     let row = sqlx::query!(
         r#"
         SELECT
-            id, name, slug, musicians_read_archive,
+            id, name, slug, musicians_read_archive, accent_color,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by
@@ -115,6 +119,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Organization>,
         name: row.name,
         slug: row.slug,
         musicians_read_archive: row.musicians_read_archive,
+        accent_color: row.accent_color,
         created_at: row.created_at,
         updated_at: row.updated_at,
         created_by: row.created_by,
@@ -175,7 +180,7 @@ pub async fn list(
     let query = format!(
         r#"
         SELECT
-            id, name, slug, musicians_read_archive,
+            id, name, slug, musicians_read_archive, accent_color,
             created_at,
             updated_at,
             created_by,
@@ -222,6 +227,7 @@ pub async fn list(
                 name: row.try_get("name")?,
                 slug: row.try_get("slug")?,
                 musicians_read_archive: row.try_get("musicians_read_archive")?,
+                accent_color: row.try_get("accent_color")?,
                 created_at: row.try_get("created_at")?,
                 updated_at: row.try_get("updated_at")?,
                 created_by: row.try_get("created_by")?,
@@ -248,7 +254,7 @@ pub async fn update_name(
         SET name = $2, updated_at = now()
         WHERE id = $1 AND ($3::bigint IS NULL OR floor(extract(epoch FROM updated_at) * 1000)::bigint = $3)
         RETURNING
-            id, name, slug, musicians_read_archive,
+            id, name, slug, musicians_read_archive, accent_color,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by
@@ -265,37 +271,70 @@ pub async fn update_name(
         name: row.name,
         slug: row.slug,
         musicians_read_archive: row.musicians_read_archive,
+        accent_color: row.accent_color,
         created_at: row.created_at,
         updated_at: row.updated_at,
         created_by: row.created_by,
     }))
 }
 
-/// Set [`Organization::musicians_read_archive`] (#119, owner-only, checked
-/// by the caller). Returns the updated row, or `None` if no row matched `id`
-/// (or, with `expected_version`, it changed meanwhile).
+/// What the owner decides for the org ("Org settings" in the permission
+/// matrix).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgSettings {
+    pub musicians_read_archive: bool,
+    /// As [`parse_color`] returns it.
+    pub accent_color: Option<String>,
+}
+
+impl Organization {
+    pub fn settings(&self) -> OrgSettings {
+        OrgSettings {
+            musicians_read_archive: self.musicians_read_archive,
+            accent_color: self.accent_color.clone(),
+        }
+    }
+}
+
+/// Lied's own colour, which the reader app uses where an org has none
+/// (`app/lib/src/theme.dart`).
+pub const DEFAULT_ACCENT_COLOR: &str = "#8b4a78";
+
+/// `#rrggbb`, in the lowercase form it is stored in; `None` if it is anything
+/// else.
+pub fn parse_color(input: &str) -> Option<String> {
+    let digits = input.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| input.to_ascii_lowercase())
+}
+
+/// Set the org's settings (#119, #168; owner-only, checked by the caller).
+/// Returns the updated row, or `None` if no row matched `id` (or, with
+/// `expected_version`, it changed meanwhile).
 ///
 /// `expected_version`: see [guarded writes](crate::domain#guarded-writes).
-pub async fn set_musicians_read_archive(
+pub async fn update_settings(
     pool: &PgPool,
     id: Uuid,
     expected_version: Option<i64>,
-    value: bool,
+    settings: &OrgSettings,
 ) -> Result<Option<Organization>, sqlx::Error> {
     let row = sqlx::query!(
         r#"
         UPDATE organization
-        SET musicians_read_archive = $2, updated_at = now()
+        SET musicians_read_archive = $2, accent_color = $4, updated_at = now()
         WHERE id = $1 AND ($3::bigint IS NULL OR floor(extract(epoch FROM updated_at) * 1000)::bigint = $3)
         RETURNING
-            id, name, slug, musicians_read_archive,
+            id, name, slug, musicians_read_archive, accent_color,
             created_at as "created_at: DateTime<Utc>",
             updated_at as "updated_at: DateTime<Utc>",
             created_by
         "#,
         id,
-        value,
+        settings.musicians_read_archive,
         expected_version,
+        settings.accent_color,
     )
     .fetch_optional(pool)
     .await?;
@@ -305,6 +344,7 @@ pub async fn set_musicians_read_archive(
         name: row.name,
         slug: row.slug,
         musicians_read_archive: row.musicians_read_archive,
+        accent_color: row.accent_color,
         created_at: row.created_at,
         updated_at: row.updated_at,
         created_by: row.created_by,
@@ -465,6 +505,20 @@ pub async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_color_is_six_hex_digits_stored_in_lowercase() {
+        assert_eq!(parse_color("#8B4A78").as_deref(), Some("#8b4a78"));
+        assert_eq!(
+            parse_color(DEFAULT_ACCENT_COLOR).as_deref(),
+            Some(DEFAULT_ACCENT_COLOR)
+        );
+        for wrong in [
+            "", "#", "8b4a78", "#8b4a7", "#8b4a780", "#8b4a7g", "red", "#äää",
+        ] {
+            assert_eq!(parse_color(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn slugify_matches_user_slugify() {

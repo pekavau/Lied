@@ -262,17 +262,28 @@ tablet.
 ### Colours
 
 **Decided:** Lied's own colour, and that both the band and the musician can choose
-another one (#168, not yet built). The rest is **proposed**, and built that way.
+another one (#168). The rest is **proposed**, and built that way.
 
 - **The music is black on white**, whatever the device is set to: that is how it
   is printed and reads best in sunlight. The piece's number has the same strength.
-- **Everything around it follows the device's light or dark setting.**
+- **Everything around it follows the device's light or dark setting**, unless the
+  musician chooses one of the two.
 - **Lied's colour is a muted pinkish purple**, lighter in the dark, for what can be
   tapped. The accent colour some devices have is not used, so that the app
   looks the same when one player explains it to another.
 - **The band can choose another colour for everyone, and each musician another
   one on their device.** The musician's choice comes before the
   band's, the band's before Lied's. Light or dark is the musician's alone.
+- The owner sets the band's colour in the console's *Settings*. It arrives with
+  the list of parts, so it is there offline, and the device login reads nothing
+  else for it. The musician chooses from eight colours, behind the palette at the
+  bottom of the first screen; it is not offered over the music.
+- **Any colour can be read.** What is chosen is a wish: the app darkens it until
+  it stands out from the light background, and makes it paler in the dark, where a
+  strong colour glares. A test goes through many colours.
+- **With several bands**, a collection has the colour of its band. What belongs to
+  no single band has the musician's choice or Lied's. Not yet tried by a player
+  with two bands.
 - **No meaning by colour alone.** Not everyone can tell red from green, and the
   sun washes colours out: there is always a word or a sign as well.
 

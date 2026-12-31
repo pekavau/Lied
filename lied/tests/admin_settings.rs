@@ -508,3 +508,67 @@ async fn the_owner_opens_the_archive_from_settings() {
         2
     );
 }
+
+/// The owner gives the app a colour from *Settings* and takes it back (#168);
+/// a colour field always sends a value, so the box beside it decides, unless a
+/// colour was picked where there was none.
+#[tokio::test]
+async fn the_owner_chooses_the_colour_of_the_app() {
+    let ctx = Ctx::new().await;
+    let org = organization::create(
+        &ctx.pool,
+        Uuid::now_v7(),
+        "Town Band",
+        &organization::slugify("Town Band"),
+        None,
+    )
+    .await
+    .expect("org");
+    member(&ctx, org.id, "olga", membership::Role::Owner).await;
+    let uri = format!("/admin/orgs/{}/settings", org.id);
+    let owner = Browser::login(&ctx.app, "olga").await;
+
+    let (_, html) = load_page(&ctx.app, &owner, &uri).await;
+    assert!(
+        html.contains(organization::DEFAULT_ACCENT_COLOR),
+        "the field starts with Lied's own:\n{html}"
+    );
+    let token = form_csrf(&html);
+
+    for (fields, status, stored) in [
+        (
+            vec![("accent_color", organization::DEFAULT_ACCENT_COLOR)],
+            303,
+            None,
+        ),
+        // Picked, and the box forgotten.
+        (vec![("accent_color", "#3c6b3f")], 303, Some("#3c6b3f")),
+        (
+            vec![("own_color", "on"), ("accent_color", "#1A5FB4")],
+            303,
+            Some("#1a5fb4"),
+        ),
+        (
+            vec![("own_color", "on"), ("accent_color", "blue")],
+            400,
+            Some("#1a5fb4"),
+        ),
+        (vec![("accent_color", "#1a5fb4")], 303, None),
+    ] {
+        let (_, html) = load_page(&ctx.app, &owner, &uri).await;
+        let version = expected_version(&html);
+        let mut form = vec![("expected_version", version.as_str())];
+        form.extend(fields);
+        let response = post_form(&ctx.app, &owner, &uri, &form, &token).await;
+        assert_eq!(response.status(), status, "{form:?}");
+        let now = organization::find_by_id(&ctx.pool, org.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(now.accent_color.as_deref(), stored, "{form:?}");
+    }
+    assert_eq!(
+        audit_count(&ctx.pool, "organization.settings_change").await,
+        3
+    );
+}

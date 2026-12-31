@@ -53,6 +53,9 @@ class FakeLied {
   List<FakePart> parts = [];
   int pageSize = 200;
 
+  /// What each band chose, `#rrggbb`.
+  final colors = <int, String>{};
+
   bool reachable = true;
 
   /// How many logins are answered with 429 before one is let through.
@@ -75,7 +78,13 @@ class FakeLied {
     utf8.encode(
       jsonEncode([
         for (final part in parts)
-          [part.number, part.label, part.files.keys.toList(), _sizes(part)],
+          [
+            part.number,
+            part.label,
+            part.files.keys.toList(),
+            _sizes(part),
+            colors[part.band],
+          ],
       ]),
     ),
   );
@@ -167,6 +176,7 @@ class FakeLied {
       'id': id(part.band),
       'name': part.band == 1 ? 'Musikverein' : 'Bigband',
       'slug': 'mv',
+      'accentColor': colors[part.band],
     },
     'collection': {
       'id': id(part.collection),

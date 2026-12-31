@@ -4,6 +4,7 @@ import '../../l10n/generated/texts.dart';
 import '../library/library.dart';
 import '../library/library_controller.dart';
 import '../library/sync_status.dart';
+import '../looks/looks.dart';
 import 'number_pad.dart';
 import 'search.dart';
 
@@ -51,15 +52,21 @@ class _FinderScreenState extends State<FinderScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: ListenableBuilder(
-        listenable: widget.controller,
-        builder: (context, _) => LayoutBuilder(
-          // A phone held sideways with the keyboard open: what little is left
-          // belongs to the search.
-          builder: (context, constraints) =>
-              _content(context, tight: _list && constraints.maxHeight < 240),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller,
+    builder: (context, _) => BandColors(
+      part: widget.controller.library
+          .piecesOf(_collectionId)
+          .firstOrNull
+          ?.first,
+      child: Scaffold(
+        body: SafeArea(
+          child: LayoutBuilder(
+            // A phone held sideways with the keyboard open: what little is left
+            // belongs to the search.
+            builder: (context, constraints) =>
+                _content(context, tight: _list && constraints.maxHeight < 240),
+          ),
         ),
       ),
     ),
@@ -76,7 +83,9 @@ class _FinderScreenState extends State<FinderScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               children: [
-                if (Navigator.canPop(context)) const BackButton(),
+                // Not `canPop`: that changes while another screen is on top.
+                if (!(ModalRoute.of(context)?.isFirst ?? true))
+                  const BackButton(),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

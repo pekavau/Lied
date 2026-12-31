@@ -32,6 +32,7 @@ class Part {
     required this.id,
     required this.organizationId,
     required this.organizationName,
+    this.organizationColor,
     required this.collectionId,
     required this.collectionName,
     required this.collectionType,
@@ -57,6 +58,7 @@ class Part {
       id: _id(json['id']),
       organizationId: _id(organization['id']),
       organizationName: organization['name'] as String,
+      organizationColor: organization['accentColor'] as String?,
       collectionId: _id(collection['id']),
       collectionName: collection['name'] as String,
       collectionType: collection['type'] as String,
@@ -76,6 +78,9 @@ class Part {
   final String id;
   final String organizationId;
   final String organizationName;
+
+  /// The colour the band chose for the app, `#rrggbb`; null if it chose none.
+  final String? organizationColor;
   final String collectionId;
   final String collectionName;
 
@@ -114,6 +119,7 @@ class Part {
     id: id,
     organizationId: organizationId,
     organizationName: organizationName,
+    organizationColor: organizationColor,
     collectionId: collectionId,
     collectionName: collectionName,
     collectionType: collectionType,
@@ -131,7 +137,11 @@ class Part {
 
   Map<String, dynamic> toJson() => {
     'id': id,
-    'organization': {'id': organizationId, 'name': organizationName},
+    'organization': {
+      'id': organizationId,
+      'name': organizationName,
+      'accentColor': organizationColor,
+    },
     'collection': {
       'id': collectionId,
       'name': collectionName,
@@ -167,7 +177,10 @@ class Library {
           for (final part in json['parts'] as List<dynamic>)
             Part.fromJson(part as Map<String, dynamic>),
         ],
-        revision: json['revision'] as String?,
+        // What an older version left out comes only with a new list.
+        revision: json['format'] == _format
+            ? json['revision'] as String?
+            : null,
         syncedAt: syncedAt == null ? null : DateTime.parse(syncedAt),
       );
     } on FormatException {
@@ -185,7 +198,11 @@ class Library {
   /// When everything was last known to be up to date.
   final DateTime? syncedAt;
 
+  /// Goes up when a [Part] keeps something new from the server.
+  static const _format = 2;
+
   String encode() => jsonEncode({
+    'format': _format,
     'revision': revision,
     'syncedAt': syncedAt?.toUtc().toIso8601String(),
     'parts': [for (final part in parts) part.toJson()],

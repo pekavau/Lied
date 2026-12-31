@@ -122,5 +122,24 @@
   "clear": "Clear",
   "deleteDigit": "Delete the last digit",
   "searchTitle": "Title",
-  "nothingFound": "Nothing found"
+  "nothingFound": "Nothing found",
+  "looksTitle": "Appearance",
+  "modeDevice": "Light or dark like the device",
+  "modeLight": "Light",
+  "modeDark": "Dark",
+  "colorOfBand": "The band's color",
+  "colorRose": "Dusky pink",
+  "colorRed": "Red",
+  "colorOrange": "Orange",
+  "colorGreen": "Green",
+  "colorTeal": "Teal",
+  "colorBlue": "Blue",
+  "colorViolet": "Violet",
+  "colorGrey": "Gray",
+  "@colorOfBand": {
+    "description": "Choice of a color: the one the band has set, instead of one of the musician's own."
+  },
+  "@modeDevice": {
+    "description": "Choice between this, light and dark."
+  }
 }
