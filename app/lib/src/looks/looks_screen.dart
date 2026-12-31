@@ -1,11 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/generated/texts.dart';
 import '../library/library_controller.dart';
 import 'looks.dart';
 import 'theme.dart';
+import 'turning.dart';
 
-/// Where the musician chooses light or dark and a colour, for this device.
+/// Where the musician chooses light or dark, a colour and whether the app turns,
+/// for this device.
 class LooksScreen extends StatelessWidget {
   const LooksScreen({super.key, required this.controller});
 
@@ -50,6 +53,46 @@ class LooksScreen extends StatelessWidget {
                     onTap: () => looks.chooseMode(mode),
                   ),
                 const Divider(),
+                // The web version turns with the browser.
+                if (!kIsWeb) ...[
+                  for (final (turning, name, icon) in [
+                    (
+                      Turning.landscape,
+                      texts.turningLandscape,
+                      Icons.stay_current_landscape,
+                    ),
+                    (
+                      Turning.landscapeTurned,
+                      texts.turningLandscapeTurned,
+                      Icons.screen_rotation_alt,
+                    ),
+                    (
+                      Turning.portrait,
+                      texts.turningPortrait,
+                      Icons.stay_current_portrait,
+                    ),
+                    (
+                      Turning.device,
+                      texts.turningDevice,
+                      Icons.screen_rotation,
+                    ),
+                  ])
+                    _Option(
+                      leading: Icon(icon),
+                      name: name,
+                      chosen: turningOf(context) == turning,
+                      onTap: () => looks.chooseTurning(turning),
+                    ),
+                  if (isLargeDevice(context))
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        texts.turningLarge,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  const Divider(),
+                ],
                 _Option(
                   leading: bands.length == 1
                       ? _Swatch(
