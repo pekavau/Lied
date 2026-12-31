@@ -2,10 +2,13 @@ import 'dart:typed_data';
 
 import 'device.dart';
 
-/// A [Device] that forgets everything when the app ends. For tests, and for as
-/// long as there is no real one.
-Device memoryDevice() =>
-    Device(music: _MemoryMusicStore(), login: _MemoryLoginStore());
+/// A [Device] that forgets everything when the app ends. For tests, and for the
+/// web version, which keeps nothing.
+Device memoryDevice() => Device(
+  music: _MemoryMusicStore(),
+  index: _MemoryIndexStore(),
+  login: _MemoryLoginStore(),
+);
 
 class _MemoryMusicStore implements MusicStore {
   final _files = <String, Uint8List>{};
@@ -22,6 +25,16 @@ class _MemoryMusicStore implements MusicStore {
 
   @override
   Future<void> remove(String id) async => _files.remove(id);
+}
+
+class _MemoryIndexStore implements IndexStore {
+  String? _index;
+
+  @override
+  Future<String?> read() async => _index;
+
+  @override
+  Future<void> write(String index) async => _index = index;
 }
 
 class _MemoryLoginStore implements LoginStore {

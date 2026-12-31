@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- No backup: the login's key cannot leave the device, and the music comes
+         from the band's server again. -->
     <application
+        android:allowBackup="false"
         android:label="Lied"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

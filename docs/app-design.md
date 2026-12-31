@@ -2,7 +2,8 @@
 
 The app a musician plays from: on a phone at the march, on a tablet at the
 stand. This is a **draft** (December 2026) from one real-world try with other
-people's apps and a small trial of our own. So far there is only an empty app. The
+people's apps and a small trial of our own. So far the app logs in and
+syncs, but shows no music yet. The
 server's design is in [design.md](design.md).
 
 Each statement is one of three:
@@ -141,7 +142,7 @@ marked as such. The rest of this table is **proposed**:
 
 ### Sync
 
-**Proposed**
+**Decided** and built (#159), except for the "updated" mark:
 
 - One way, from Lied to the device, for *My parts*. Only markings, later, go the
   other way.
@@ -154,6 +155,10 @@ marked as such. The rest of this table is **proposed**:
   is open.
 - Problems show as one quiet line ("Last updated on Friday"), not as a dialog.
   Only a refused login asks for something, because only the player can fix it.
+- It runs when the app comes to the front and every five minutes while it is
+  there, one minute after a failure. **Not in the background:** a phone that has
+  not opened the app since yesterday gets the change on opening it. To be judged
+  in use.
 
 **Source: `/v1`, not WebDAV** (**decided**). WebDAV would work today, but it is a
 folder made for other people's apps:
@@ -186,7 +191,8 @@ an archivist does not open the archive. The app
 - on a 401 from another request asks for a new token; if that is refused too,
   the app password was revoked, and the app says so and keeps the music it has;
 - on a 429 waits and tries again. The login limit counts per address, and a
-  whole band in one wireless network has one address.
+  whole band in one wireless network has one address. So the devices spread
+  their attempts out, further each time.
 
 ### Display
 
@@ -414,10 +420,15 @@ decision that the app is only for reading music.
 
 **Proposed**
 
-- **Players never need the console.** They log in to the app once with username and
-  account password. The app creates an app password for this device with it
-  (`POST /v1/app-passwords`, exists) and does not keep the account password.
-  Entering an app password made in the console remains possible.
+- **Players never need the console** (built, #159). They log in to the app once with
+  username and account password. The app creates an app password for this device
+  with it, called "Lied app", "Lied app 2" and so on, and does not keep the account
+  password. An app password made in the console can be typed into the same field;
+  the server's answer tells which of the two it was.
+- **Nothing about the player is sent before the app knows that Lied answers** at the
+  address, which it sees from the form in which Lied refuses a request without a
+  login. It tries `https` first. Without it, it asks before sending the password,
+  and gives up instead if the player typed `https`.
 - The device holds only that app password, in the platform's key store. Losing the
   device means revoking one entry.
 - **The band's QR code** carries only the address. It is the same for everyone and
