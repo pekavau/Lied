@@ -362,8 +362,8 @@ from the first version on, with that effect on the coverage report.
 ### Working on the archive
 
 **Decided**, as the direction and not as a first step: the console becomes a tool
-for the administrator. What archivists and conductors do every day moves into the
-app as far as possible, perhaps as a mode of its own. This replaces the earlier
+for the administrator, typically a member of the band who looks after the software.
+What archivists and conductors do every day moves into the app as far as possible, perhaps as a mode of its own. This replaces the earlier
 decision that the app is only for reading music.
 
 **Proposed**
@@ -384,8 +384,12 @@ decision that the app is only for reading music.
   forgets the login after a while.
 - **It needs a connection.** Playing works offline, working does not, so that two
   people cannot change the same thing without knowing of each other.
-- The console keeps what it can do until the app has replaced it, but new
-  everyday features go into the app.
+- **In the browser too**, for work at a PC (**decided** that it is wanted): the
+  same app, built for the web and served by Lied itself, so nothing is installed
+  and no CORS is needed. See *Technology* for what that takes.
+- The console keeps members and settings for the system admin and the owner. The
+  rest it keeps until the app has replaced it, but new everyday features go into
+  the app.
 
 ### Languages
 
@@ -480,6 +484,24 @@ fast turns in landscape. Preparing a page took 34 to 118 ms, so a few pages on
 either side have to be kept ready. Not tried yet: a tablet with A4 pages, and long
 parts.
 
+**The same app in the browser.** The trial app was built for the web without
+changing a line, and ran in Firefox: the first page after 330 ms, further ones in
+26 to 33 ms, on a local PC. What differs from the installed app:
+
+- The first visit loads about 6.4 MB (compressed), 2.5 MB of it for showing PDFs.
+  Fine for people who work with it, and the reason not to use it for a public page.
+- No offline library and no key store. The browser logs in with the account
+  password and a session, and loads music when it is needed. The app's parts for
+  storage and login therefore sit behind an interface from the beginning.
+- Screens for a PC want a layout of their own: tables, keyboard, dragging in many
+  files. That is the actual work, not the web build.
+- Flutter fetches its engine and some fonts from Google by default. Lied has to
+  serve them itself, for privacy and for bands without internet.
+- CI builds the web version from the start, so that no package slips in that
+  does not support it.
+
+It does not replace the installed app for playing, for the reasons in the table.
+
 Things to know:
 
 - **iOS** builds need Xcode on macOS, and there is no Mac. GitHub's standard macOS
@@ -516,11 +538,9 @@ Things to know:
    Proposed: no, until someone needs it.
 8. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
    for those who read it elsewhere?
-9. **Who is the administrator** that keeps the console: only the system admin, or
-   the owner of a band too, for members and settings?
-10. **Working at a PC:** entering a whole march book is easier with a keyboard and
-    a large screen. Flutter can also build for the web, and Lied could serve that
-    itself. Is it good enough there?
+9. **Working at a PC:** is the app in the browser good enough for entering a whole
+   march book, with many files, long tables and the keyboard? To be tried with one
+   real screen before the others follow.
 
 ## Notes from real events
 
