@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:ui' as ui;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/generated/texts.dart';
+import '../finding/search.dart';
 import '../library/library_controller.dart';
+import '../theme.dart';
 import 'pdf.dart';
 import 'places.dart';
 import 'reading_state.dart';
@@ -21,6 +22,8 @@ class PlayingScreen extends StatefulWidget {
     required this.reading,
     required this.pdf,
     required this.collectionId,
+    this.target,
+    required this.onFind,
     required this.onClose,
   });
 
@@ -28,6 +31,11 @@ class PlayingScreen extends StatefulWidget {
   final ReadingState reading;
   final PdfReader pdf;
   final String collectionId;
+
+  /// The piece to go to: at first, and whenever another one is given. Without
+  /// it, the page that was open last.
+  final Choice? target;
+  final VoidCallback onFind;
   final VoidCallback onClose;
 
   @override
@@ -50,7 +58,7 @@ class _PlayingScreenState extends State<PlayingScreen> {
   /// A new list that waits for the end of a swipe.
   List<Sheet>? _waiting;
 
-  /// Set when another part was chosen: go to its first page.
+  /// Set when a piece or another part of it was chosen: go to its first page.
   String? _restart;
   Future<void>? _refreshing;
   bool _again = false;
@@ -64,38 +72,26 @@ class _PlayingScreenState extends State<PlayingScreen> {
   @override
   void initState() {
     super.initState();
+    _restart = widget.target?.itemId;
     widget.controller.addListener(_refresh);
-    unawaited(
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
-    );
-    unawaited(_keepAwake(true));
+    _refresh();
+  }
+
+  @override
+  void didUpdateWidget(PlayingScreen old) {
+    super.didUpdateWidget(old);
+    if (identical(widget.target, old.target) || widget.target == null) return;
+    _restart = widget.target!.itemId;
     _refresh();
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_refresh);
-    // The first for Android before 10, which does not know the second.
-    unawaited(
-      SystemChrome.setEnabledSystemUIMode(
-        SystemUiMode.manual,
-        overlays: SystemUiOverlay.values,
-      ),
-    );
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    unawaited(_keepAwake(false));
     _announced?.cancel();
     _pages?.dispose();
     _images.dispose();
     super.dispose();
-  }
-
-  Future<void> _keepAwake(bool awake) async {
-    try {
-      await widget.controller.device.keepAwake(awake);
-    } on Exception catch (e) {
-      developer.log('keeping awake failed', name: 'lied', error: e.runtimeType);
-    }
   }
 
   /// Leaves the music. From here on changes of the library no longer matter:
@@ -159,11 +155,19 @@ class _PlayingScreenState extends State<PlayingScreen> {
       _waiting = sheets;
       return;
     }
+    final itemIdBefore = before == null ? null : _itemId;
     _waiting = null;
     final int index;
-    if (_restart case final String itemId) {
-      index = find(sheets, itemId, 0) ?? 0;
-      _restart = null;
+    final chosen = switch (_restart) {
+      null => null,
+      final itemId => find(sheets, itemId, 0),
+    };
+    // This list is older than the choice, and the next one is on its way.
+    final early = _restart != null && chosen == null && _again;
+    if (early && before == null) return;
+    if (!early) _restart = null;
+    if (chosen != null) {
+      index = chosen;
     } else if (before != null) {
       index = whereIs(sheets, before[_index]);
     } else {
@@ -181,8 +185,10 @@ class _PlayingScreenState extends State<PlayingScreen> {
       }
       _index = index;
     });
-    _arrived(announce: before == null);
+    _arrived(announce: before == null || itemIdBefore != _itemId);
   }
+
+  String? get _itemId => _sheets![_index].piece?.itemId;
 
   bool get _swiping {
     final pages = _pages;
@@ -197,9 +203,9 @@ class _PlayingScreenState extends State<PlayingScreen> {
   }
 
   void _turned(int index) {
-    final before = _sheets![_index].piece?.itemId;
+    final before = _itemId;
     setState(() => _index = index);
-    _arrived(announce: _sheets![index].piece?.itemId != before);
+    _arrived(announce: _itemId != before);
   }
 
   void _arrived({required bool announce}) {
@@ -234,8 +240,8 @@ class _PlayingScreenState extends State<PlayingScreen> {
     _refresh();
   }
 
-  /// Number and title, and before them whatever tells it from other music on
-  /// this device.
+  /// The title, and before it whatever tells it from other music on this
+  /// device. The number is on the page.
   String _name(PiecePlace piece) {
     final all = widget.controller.library.parts;
     final part = piece.parts.first;
@@ -244,9 +250,8 @@ class _PlayingScreenState extends State<PlayingScreen> {
         part.organizationName,
       if (all.any((other) => other.collectionId != part.collectionId))
         part.collectionName,
-      piece.label,
       piece.title,
-    ].join('  ');
+    ].join(' · ');
   }
 
   @override
@@ -255,12 +260,16 @@ class _PlayingScreenState extends State<PlayingScreen> {
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _close();
     },
-    child: Scaffold(
-      backgroundColor: Colors.white,
-      body: switch (_sheets) {
-        null => const Center(child: CircularProgressIndicator()),
-        final sheets => _music(context, sheets),
-      },
+    // Paper is white, in the dark as well.
+    child: Theme(
+      data: liedTheme(Brightness.light),
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        body: switch (_sheets) {
+          null => const Center(child: CircularProgressIndicator()),
+          final sheets => _music(context, sheets),
+        },
+      ),
     ),
   );
 
@@ -281,7 +290,7 @@ class _PlayingScreenState extends State<PlayingScreen> {
               // the hand that holds the phone.
               onTapUp: (tap) {
                 final x = tap.localPosition.dx / constraints.maxWidth;
-                if (x > 0.2 && x < 0.8) _close();
+                if (x > 0.2 && x < 0.8) widget.onFind();
               },
               child: NotificationListener<ScrollEndNotification>(
                 onNotification: (_) {
@@ -300,7 +309,12 @@ class _PlayingScreenState extends State<PlayingScreen> {
             );
           },
         ),
-        if (piece != null) _Announcement(_name(piece), visible: _announcing),
+        if (piece != null)
+          _Announcement(
+            _name(piece),
+            number: piece.label,
+            visible: _announcing,
+          ),
         if (piece != null && piece.parts.length > 1)
           Align(
             alignment: Alignment.bottomRight,
@@ -320,7 +334,24 @@ class _PlayingScreenState extends State<PlayingScreen> {
     );
   }
 
-  Widget _sheet(BuildContext context, Sheet sheet) {
+  /// Each page carries its number with it, so that the two always belong
+  /// together, in the middle of a swipe as well.
+  Widget _sheet(BuildContext context, Sheet sheet) => Stack(
+    fit: StackFit.expand,
+    children: [
+      _content(context, sheet),
+      if (sheet.piece case final PiecePlace piece)
+        ListenableBuilder(
+          listenable: _images,
+          builder: (context, _) => _Number(
+            piece.label,
+            page: sheet is MusicSheet ? _images[sheet] : null,
+          ),
+        ),
+    ],
+  );
+
+  Widget _content(BuildContext context, Sheet sheet) {
     final texts = Texts.of(context);
     return switch (sheet) {
       MusicSheet() => ListenableBuilder(
@@ -363,6 +394,7 @@ class _Page extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
+    container: true,
     image: true,
     label: label,
     child: SizedBox.expand(
@@ -373,6 +405,71 @@ class _Page extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// The piece's number, always there: whoever hears a number called out sees at a
+/// glance whether it is the right piece. White on black, so that nobody takes it
+/// for a number printed on the sheet. Never in the way of a touch.
+class _Number extends StatelessWidget {
+  const _Number(this.label, {required this.page});
+
+  final String label;
+
+  /// What a large number takes at most, with the space around it.
+  static double widthOf(String label) => 48.0 + 24 * label.length;
+
+  /// The page next to it, if there is one.
+  final ui.Image? page;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final size = _hasRoom(constraints.biggest, MediaQuery.paddingOf(context))
+          ? 40.0
+          : 20.0;
+      return IgnorePointer(
+        child: Align(
+          alignment: Alignment.topRight,
+          child: SafeArea(
+            minimum: EdgeInsets.all(size / 5),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(size / 4),
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: size / 3),
+                child: Text(
+                  label,
+                  // As large as there is room, whatever the device is set to.
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: size,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  /// Whether a large number fits beside the page or above it. Where the page
+  /// fills the screen, a small one has to do, in the margin of the paper.
+  bool _hasRoom(Size screen, EdgeInsets cutout) {
+    final page = this.page;
+    if (page == null) return true;
+    final shown = applyBoxFit(
+      BoxFit.contain,
+      Size(page.width.toDouble(), page.height.toDouble()),
+      screen,
+    ).destination;
+    return (screen.width - shown.width) / 2 >= widthOf(label) + cutout.right ||
+        (screen.height - shown.height) / 2 >= 72 + cutout.top;
+  }
 }
 
 /// A place without music, in letters that can be read from the stand.
@@ -408,9 +505,12 @@ class _Words extends StatelessWidget {
 
 /// Says briefly which piece this is. Never in the way of a touch.
 class _Announcement extends StatelessWidget {
-  const _Announcement(this.text, {required this.visible});
+  const _Announcement(this.text, {required this.number, required this.visible});
 
   final String text;
+
+  /// In the corner, which has to stay free.
+  final String number;
   final bool visible;
 
   @override
@@ -421,7 +521,12 @@ class _Announcement extends StatelessWidget {
       child: Align(
         alignment: Alignment.topCenter,
         child: SafeArea(
-          minimum: const EdgeInsets.all(16),
+          minimum: EdgeInsets.fromLTRB(
+            16,
+            16,
+            MediaQuery.paddingOf(context).right + _Number.widthOf(number),
+            16,
+          ),
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: Colors.black87,
@@ -433,6 +538,8 @@ class _Announcement extends StatelessWidget {
                 text,
                 style: const TextStyle(color: Colors.white, fontSize: 22),
                 textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),

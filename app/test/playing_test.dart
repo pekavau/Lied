@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lied_app/src/app.dart';
 import 'package:lied_app/src/device/device.dart';
 import 'package:lied_app/src/device/memory_device.dart';
+import 'package:lied_app/src/finding/number_pad.dart';
 import 'package:lied_app/src/library/library_controller.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -54,9 +57,29 @@ void main() {
     await settle(tester);
   }
 
+  /// Types a number and opens what is offered for it.
+  Future<void> open(WidgetTester tester, String number) async {
+    for (final digit in number.split('')) {
+      await tester.tap(find.widgetWithText(FilledButton, digit));
+      await tester.pump();
+    }
+    await tester.tap(find.textContaining('Open $number '));
+    await settle(tester);
+  }
+
+  /// Opens the first piece of the march book.
   Future<void> startAndOpen(WidgetTester tester) async {
     await start(tester);
-    await tester.tap(find.text('Marschbuch'));
+    // With several collections one has to be chosen first.
+    if (find.byType(NumberPad).evaluate().isEmpty) {
+      await tester.tap(find.text('Marschbuch'));
+      await settle(tester);
+    }
+    await open(tester, '1');
+  }
+
+  Future<void> leave(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
     await settle(tester);
   }
 
@@ -66,6 +89,11 @@ void main() {
       Offset(back ? 400 : -400, 0),
       2000,
     );
+    await settle(tester);
+  }
+
+  Future<void> syncAgain(WidgetTester tester) async {
+    await tester.runAsync(controller.sync);
     await settle(tester);
   }
 
@@ -98,7 +126,7 @@ void main() {
     expect(pdf.closed, pdf.opened);
   });
 
-  testWidgets('a tap at the edge does nothing, one in the middle leaves', (
+  testWidgets('a tap at the edge does nothing, one in the middle finds', (
     tester,
   ) async {
     await startAndOpen(tester);
@@ -109,8 +137,15 @@ void main() {
     }
     await tester.tapAt(const Offset(400, 300));
     await settle(tester);
-    expect(find.byType(PageView), findsNothing);
-    expect(find.text('Marschbuch'), findsOneWidget);
+    expect(find.byType(NumberPad), findsOneWidget);
+    // Going back leads to the same page, another number to another piece.
+    await leave(tester);
+    expect(page(1, 1), findsOneWidget);
+    await tester.tapAt(const Offset(400, 300));
+    await settle(tester);
+    await open(tester, '3');
+    expect(page(3, 1), findsOneWidget);
+    expect(announcement(tester), 1);
     await stop(tester);
   });
 
@@ -127,7 +162,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 500));
     expect(announcement(tester), 1);
-    expect(find.text('2  Marsch 2'), findsOneWidget);
+    expect(find.text('Marsch 2'), findsOneWidget);
     await tester.pump(const Duration(seconds: 2));
     expect(announcement(tester), 0);
     await stop(tester);
@@ -140,7 +175,7 @@ void main() {
       FakePart(9, collection: 2, position: 1, files: {109: 'nine'}),
     );
     await startAndOpen(tester);
-    expect(find.text('Marschbuch  1  Marsch 1'), findsOneWidget);
+    expect(find.text('Marschbuch · Marsch 1'), findsOneWidget);
     await stop(tester);
   });
 
@@ -196,8 +231,7 @@ void main() {
   testWidgets('the screen stays on only while music is open', (tester) async {
     await startAndOpen(tester);
     expect(awake, [true]);
-    await tester.tapAt(const Offset(400, 300));
-    await settle(tester);
+    await leave(tester);
     expect(awake, [true, false]);
     await stop(tester);
   });
@@ -215,18 +249,85 @@ void main() {
     await stop(tester);
   });
 
-  testWidgets('a collection left opens again where it was', (tester) async {
+  testWidgets('a long announcement leaves the number free', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 780);
+    lied.parts[0] = FakePart(1, title: 'Festmusik ' * 12, files: {101: 'one'});
     await startAndOpen(tester);
-    await swipe(tester);
-    await swipe(tester);
+    final announced = tester.getRect(
+      find.descendant(
+        of: find.byType(AnimatedOpacity),
+        matching: find.byType(DecoratedBox),
+      ),
+    );
+    expect(announced.overlaps(tester.getRect(find.text('1'))), isFalse);
+    await stop(tester);
+  });
+
+  testWidgets('a piece chosen while older changes are counted is opened', (
+    tester,
+  ) async {
+    await startAndOpen(tester);
+    // The pages of piece 4 are being counted when 5 arrives and is chosen.
+    final held = Completer<void>();
+    pdf.hold = held.future;
+    lied.parts.add(FakePart(4, files: {104: 'four'}));
+    await syncAgain(tester);
+    lied.parts.add(FakePart(5, files: {105: 'five'}));
+    await syncAgain(tester);
     await tester.tapAt(const Offset(400, 300));
     await settle(tester);
-    await stop(tester);
-
-    await start(tester);
-    await tester.tap(find.text('Marschbuch'));
+    await open(tester, '5');
+    pdf.hold = null;
+    held.complete();
     await settle(tester);
-    expect(page(2, 1), findsOneWidget);
+    expect(page(5, 1), findsOneWidget);
+    await stop(tester);
+  });
+
+  testWidgets('a large font or a cutout does not push the number over music', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    tester.view.devicePixelRatio = 1;
+    // Beside the 4:3 page there are 80 pixels, which is enough for one digit.
+    tester.view.physicalSize = const Size(640, 360);
+    await startAndOpen(tester);
+    Rect number() => tester.getRect(
+      find.ancestor(of: find.text('1'), matching: find.byType(DecoratedBox)),
+    );
+    expect(number().left, greaterThanOrEqualTo(560));
+    tester.view.padding = const FakeViewPadding(right: 40);
+    await settle(tester);
+    expect(tester.widget<Text>(find.text('1')).style!.fontSize, 20);
+    await stop(tester);
+  });
+
+  testWidgets('the number stays on every page, small where there is no room', (
+    tester,
+  ) async {
+    lied.parts[0].label = '12a';
+    double size() => tester.widget<Text>(find.text('12a')).style!.fontSize!;
+    addTearDown(tester.view.reset);
+    await start(tester);
+    await tester.tap(find.widgetWithText(FilledButton, '1'));
+    await tester.tap(find.widgetWithText(FilledButton, '2'));
+    await tester.pump();
+    await tester.tap(find.textContaining('Open 12a'));
+    await settle(tester);
+    // The page is 4:3 like the screen.
+    await tester.pump(const Duration(seconds: 2));
+    expect(size(), 20);
+    await swipe(tester);
+    expect(find.text('12a'), findsOneWidget);
+    tester.view.physicalSize = const Size(2400, 1000);
+    await settle(tester);
+    expect(size(), 40);
+    await swipe(tester);
+    expect(find.text('2'), findsOneWidget);
     await stop(tester);
   });
 
@@ -251,16 +352,6 @@ void main() {
     expect(pdf.drawn, contains('new'), reason: 'left, so it may change');
     await stop(tester);
   });
-
-  Future<void> syncAgain(WidgetTester tester) async {
-    await tester.runAsync(controller.sync);
-    await settle(tester);
-  }
-
-  Future<void> leave(WidgetTester tester) async {
-    await tester.tapAt(const Offset(400, 300));
-    await settle(tester);
-  }
 
   testWidgets('a collection taken away can be left, and is gone then', (
     tester,

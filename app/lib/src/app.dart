@@ -1,15 +1,20 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/generated/texts.dart';
+import 'finding/finder_screen.dart';
+import 'finding/search.dart';
 import 'library/library_controller.dart';
 import 'library/library_screen.dart';
+import 'playing/music_mode.dart';
 import 'playing/pdf.dart';
 import 'playing/pdfrx_reader.dart';
 import 'playing/playing_screen.dart';
 import 'playing/reading_state.dart';
 import 'setup/setup_screen.dart';
+import 'theme.dart';
 
 /// The Lied reader app. Design: `docs/app-design.md`.
 class LiedApp extends StatefulWidget {
@@ -33,6 +38,10 @@ class _LiedAppState extends State<LiedApp> {
 
   /// The collection on the stand.
   String? _playing;
+
+  /// The piece last chosen; swiping leads away from it.
+  Choice? _target;
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -62,11 +71,63 @@ class _LiedAppState extends State<LiedApp> {
     (part) => part.collectionId == collectionId,
   );
 
-  void _open(String? collectionId) {
-    if (collectionId == null) widget.controller.closeCollection();
-    _reading.opened(collectionId);
-    setState(() => _playing = collectionId);
+  void _open(Choice choice) {
+    _reading.opened(choice.collectionId);
+    setState(() {
+      _playing = choice.collectionId;
+      _target = choice;
+    });
   }
+
+  void _close() {
+    widget.controller.closeCollection();
+    _reading.opened(null);
+    setState(() {
+      _playing = null;
+      _target = null;
+    });
+  }
+
+  Widget _finder(
+    String collectionId,
+    ValueChanged<Choice> onChoose, {
+    bool asList = false,
+  }) => FinderScreen(
+    key: ValueKey(collectionId),
+    controller: widget.controller,
+    collectionId: collectionId,
+    asList: asList,
+    onChoose: onChoose,
+    onLogIn: _logIn,
+  );
+
+  /// Over whatever is there, so that going back leads to the same page.
+  Future<void> _find(String collectionId) async {
+    final navigator = _navigator.currentState!;
+    final choice = await navigator.push(
+      MaterialPageRoute<Choice>(
+        builder: (context) => _finder(collectionId, navigator.pop),
+      ),
+    );
+    if (choice != null && mounted) _open(choice);
+  }
+
+  Future<void> _logIn() => _navigator.currentState!.push(
+    MaterialPageRoute<void>(
+      builder: (context) => SetupScreen(
+        serverAt: widget.controller.serverAt,
+        before: widget.controller.login,
+        onDone: (login) async {
+          // The player may have gone back meanwhile. The login counts all the
+          // same: the server has its app password already.
+          await widget.controller.setUp(login);
+          if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+            Navigator.pop(context);
+          }
+        },
+      ),
+    ),
+  );
 
   @override
   void dispose() {
@@ -80,52 +141,63 @@ class _LiedAppState extends State<LiedApp> {
     onGenerateTitle: (context) => Texts.of(context).appTitle,
     localizationsDelegates: Texts.localizationsDelegates,
     supportedLocales: Texts.supportedLocales,
+    navigatorKey: _navigator,
+    // Follows the device. The music itself is always black on white.
+    theme: liedTheme(Brightness.light),
+    darkTheme: liedTheme(Brightness.dark),
+    builder: (context, child) => AnnotatedRegion(
+      // The clock and the battery must stay readable, too.
+      value: Theme.brightnessOf(context) == Brightness.dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: child!,
+    ),
     home: ListenableBuilder(
       listenable: widget.controller,
-      builder: (context, _) => _home(context, widget.controller),
+      builder: (context, _) => _home(widget.controller),
     ),
   );
 
-  Widget _home(BuildContext context, LibraryController controller) {
+  Widget _home(LibraryController controller) {
     if (!controller.ready) return const Scaffold();
+    final parts = controller.library.parts;
     // Music that is there is shown whatever became of the login.
-    if (controller.login == null && controller.library.parts.isEmpty) {
+    if (controller.login == null && parts.isEmpty) {
       return SetupScreen(
         serverAt: controller.serverAt,
         onDone: controller.setUp,
       );
     }
     if (_playing case final String collectionId when _has(collectionId)) {
-      return PlayingScreen(
-        key: ValueKey(collectionId),
-        controller: controller,
-        reading: _reading,
-        pdf: widget.pdf,
-        collectionId: collectionId,
-        onClose: () => _open(null),
+      return MusicMode(
+        device: controller.device,
+        child: PlayingScreen(
+          key: ValueKey(collectionId),
+          controller: controller,
+          reading: _reading,
+          pdf: widget.pdf,
+          collectionId: collectionId,
+          target: _target,
+          onFind: () => _find(collectionId),
+          onClose: _close,
+        ),
+      );
+    }
+    final collections = {for (final part in parts) part.collectionId};
+    // With one collection there is nothing to choose. A program is played in
+    // order, so its list says more than a number pad.
+    if (collections.length == 1) {
+      return _finder(
+        collections.single,
+        _open,
+        asList: parts.first.collectionType == 'program',
       );
     }
     return LibraryScreen(
       controller: controller,
       onOpen: _open,
-      onLogIn: () => Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (context) => SetupScreen(
-            serverAt: controller.serverAt,
-            before: controller.login,
-            onDone: (login) async {
-              // The player may have gone back meanwhile. The login counts all
-              // the same: the server has its app password already.
-              await controller.setUp(login);
-              if (context.mounted &&
-                  (ModalRoute.of(context)?.isCurrent ?? false)) {
-                Navigator.pop(context);
-              }
-            },
-          ),
-        ),
-      ),
+      onFind: _find,
+      onLogIn: _logIn,
     );
   }
 }

@@ -9,6 +9,9 @@ class FakePdf implements PdfReader {
   var opened = 0;
   var closed = 0;
 
+  /// Holds up opening until it completes.
+  Future<void>? hold;
+
   /// Pages that cannot be drawn for now.
   final failing = <String>{};
 
@@ -17,6 +20,7 @@ class FakePdf implements PdfReader {
 
   @override
   Future<PdfFile> open(Uint8List content) async {
+    await hold;
     final text = utf8.decode(content);
     if (text == 'broken') throw const FormatException('no PDF');
     opened++;
