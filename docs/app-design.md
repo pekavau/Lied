@@ -114,7 +114,7 @@ order.
 3. [The conductor's view](#the-conductors-view).
 
 **Later, not in the first version:** private library, files that are only on the
-device, reading the conductor's annotations, acknowledging parts, the principal's coverage view, page-turn pedals.
+device, acknowledging parts, the principal's coverage view, page-turn pedals.
 
 **Never:** what design.md lists as *Out of scope*, and anything that needs the
 app to understand the music.
@@ -241,8 +241,19 @@ an archivist does not open the archive. The app
 
 ### Markings
 
-What a player pencils into a part: breath marks, fingerings, cuts, what the
-conductor said (UC-15). High priority (**decided**); how is **proposed**:
+There are two kinds, and they work differently:
+
+| | My markings (UC-15) | Instructions (UC-16) |
+|---|---|---|
+| What | breath marks, fingerings, reminders | a general pause, a ritardando, a cut, a choice of style |
+| For whom | the player alone | everyone, or one section |
+| Written by | the player | conductor or owner for everyone, a principal for their section |
+| Form | strokes on the page | a short text with its place: "Bar 45: G.P." |
+
+**Decided:** they have high priority, and a player's own markings are **private**
+unless the player shares them. The rest is **proposed**.
+
+#### My markings
 
 - **A mode of its own**, entered from the screen behind the tap in the middle.
   While playing, a touch never draws anything, and while writing, a swipe never
@@ -257,12 +268,36 @@ conductor said (UC-15). High priority (**decided**); how is **proposed**:
 - **A replaced part keeps its markings.** The app says that the part has changed,
   since they may no longer sit in the right place.
 
-What the server needs:
+- **Sharing** is a switch for each part, for everyone who plays that part: a
+  substitute then sees the regular player's bowings. Without it nobody else sees
+  the markings, staff included.
 
-- A place for such layers on `/v1`. Today's personal annotations are whole PDFs
+#### Instructions
+
+- **They are texts, not strokes.** The same bar is somewhere else on every part, so
+  what the conductor draws on one page cannot appear on another, and the app does
+  not know where a bar is (principle 1).
+- **A small mark on the page** shows that the piece has instructions; a tap opens
+  the list, ordered by place. New ones are marked as new.
+- **The player puts them in place:** in the writing mode, an instruction can be
+  dragged from the list to its bar, once, and stays there as part of the player's
+  own markings. If the instruction changes or is withdrawn, the placed one shows
+  it.
+- **Who may write what follows from the role,** so there is nothing to choose
+  for a player. Conductors and principals write them in the app or in the console,
+  and see for whom: "Everyone" or "Flugelhorns".
+- They belong to the piece, not to one concert, as global annotations do today.
+
+#### What the server needs
+
+- A place for a player's layers on `/v1`. Today's personal annotations are whole PDFs
   written over WebDAV, one file per name, without strokes that could be merged.
+  They stay as they are, with their own rule on who reads them (#124).
+- Global annotations are the start for the instructions. Missing are the place in
+  the piece, the section they are for, the principal's right to write them, and
+  the players' right to read them: only staff can today.
 - The device login may write for the first time: its user's own markings on parts
-  they play, and nothing else.
+  they play, and instructions where the user's role allows it. Nothing else.
 
 ### Playing another part
 
@@ -444,10 +479,9 @@ Things to know:
 7. **Guests:** may a substitute open other parts too? The open archive never
    widens what a guest reads, but in a rehearsal they may have to cover as well.
    Proposed: no, until someone needs it.
-8. **Who sees markings?** For today's personal annotations, everyone who plays the
-   part and all staff may read them, so that a substitute sees the regular
-   player's bowings. Do players expect that of what they scribble on their own
-   sheet?
+8. **Instructions for one concert:** a cut may hold for one evening only, and
+   another conductor decides differently. Is it enough to delete an instruction
+   afterwards, or must it belong to a program?
 9. **Markings in other apps:** should Lied also offer the marked-up part as a PDF
    for those who read it elsewhere?
 
