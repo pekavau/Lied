@@ -32,13 +32,14 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 - `cargo test --all`
 - `cargo deny check` — license + security policy on dependencies; the advisories part also runs weekly on `main` (`.github/workflows/advisories.yml`), since new advisories appear without a push
 - `cargo sqlx prepare --check` — verifies `.sqlx/` cache matches the queries in code
+- `/v1` stays compatible: `tool/api-compat/check.sh` compares `docs/openapi.json` with the base branch and fails on a breaking change (#156); what counts, and how to make an exception, is in `docs/api-guidelines.md`
 - Docker image builds successfully (with `SQLX_OFFLINE=true`)
 - When `app/`, `docs/openapi.json` or `deny.toml` changes (`.github/workflows/app.yml`): the app's format, analysis, tests and licences, and its Android, web and (unsigned) iOS builds
 
 ### Local verification
 - **`just`** is the build tool; `justfile` lives at the repo root.
 - **`just check`** runs fmt + clippy + test — the canonical command an autonomous loop runs to verify its work.
-- Other targets: `just fmt`, `just lint`, `just test`, `just openapi` (regenerates `docs/openapi.json`, the committed `/v1` contract), `just migrate`, `just prepare` (refreshes `.sqlx/` after SQL changes), `just dev` (`docker compose up` + `cargo watch`), `just build` (release binary), `just image` (docker image build), `just backup` (runs `pg_dump` + `mc mirror` against the docker-compose volumes).
+- Other targets: `just fmt`, `just lint`, `just test`, `just openapi` (regenerates `docs/openapi.json`, the committed `/v1` contract), `just api-compat` (does it break older clients?), `just migrate`, `just prepare` (refreshes `.sqlx/` after SQL changes), `just dev` (`docker compose up` + `cargo watch`), `just build` (release binary), `just image` (docker image build), `just backup` (runs `pg_dump` + `mc mirror` against the docker-compose volumes).
 
 ### The reader app (`app/`)
 

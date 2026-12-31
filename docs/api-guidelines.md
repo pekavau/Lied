@@ -151,3 +151,32 @@ HTTP.
 the API, run `just openapi` and commit the result; `openapi_snapshot_is_current`
 fails until you do, and the diff is what reviewers read to see the contract
 change. Then `just check`.
+
+## 8. Do not break installed apps
+
+A reader app on somebody's phone cannot be fixed from here, and every band
+updates its server when it likes. So within `/v1` things are only added
+([app-design.md](app-design.md#versions)); a real break becomes `/v2`. CI compares
+`docs/openapi.json` with the base branch and fails on a breaking change; run
+`just api-compat` for the same locally.
+
+| Fine | Breaking |
+|---|---|
+| a new operation | an operation, field, parameter or enum value removed or renamed, deprecated before or not |
+| a new field in a response | a response field that may now be null or missing, or has another type |
+| a new optional request field or parameter | a new required one, or an optional one that becomes required |
+| a new value in an enum a client receives | an error status that is no longer documented: clients act on them |
+
+**A new enum value is not breaking**, because the opposite would freeze every
+status and type for good. In return a client must cope with values it does not
+know: show the thing without them, or leave it out. The reader app does.
+
+The check sees the contract, not the behaviour: a field that keeps its name and
+type but means something else, a new sort order, or a validation that is only in
+the code breaks clients just as well. That is for the review.
+
+**An exception** goes into `tool/api-compat/exceptions.txt`, with its reason, in
+the same pull request. `tool/api-compat/levels.txt` holds the rules, and
+`selftest.py` beside it an example of each line of the table. The tool is
+[oasdiff](https://github.com/oasdiff/oasdiff) (Apache-2.0), used in CI only and
+pinned by digest.

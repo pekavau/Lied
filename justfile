@@ -44,6 +44,12 @@ app-build-web:
 openapi:
     LIED_UPDATE_OPENAPI_SNAPSHOT=1 cargo test -p lied --test openapi openapi_snapshot_is_current
 
+# Fails if docs/openapi.json breaks clients of the /v1 on origin/main (issue
+# #156), like CI does. Needs Docker.
+api-compat:
+    ./tool/api-compat/selftest.py
+    ./tool/api-compat/check.sh <(git show "$(git merge-base origin/main HEAD)":docs/openapi.json) docs/openapi.json
+
 # Apply pending SQL migrations to the database pointed at by $DATABASE_URL.
 migrate:
     sqlx migrate run --source migrations

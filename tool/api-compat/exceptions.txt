@@ -1,0 +1,8 @@
+# Breaking changes to /v1 that are made on purpose. Copy the line the check
+# prints, without "error at ..., in API", and write the reason above it:
+#
+#   # Never worked: the server has always answered 500 (#999).
+#   GET /v1/things removed the required property `items/items/x` from the response with the `200` status
+#
+# Remove an entry after its pull request is merged.
+
