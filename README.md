@@ -285,7 +285,8 @@ just prepare   # refresh the .sqlx offline query cache after SQL changes
 ```
 
 Every pull request must pass the CI gates: `fmt --check`, `clippy -D warnings`,
-`test --all`, `cargo deny check`, `sqlx prepare --check`, and a Docker image
+`test --all`, `cargo deny check`, `sqlx prepare --check`, a check that `/v1` still
+works for older clients, and a Docker image
 build. Integration tests run against ephemeral Postgres + RustFS via
 `testcontainers`, so a working Docker daemon is required to run the full suite.
 

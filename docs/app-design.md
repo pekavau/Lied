@@ -515,8 +515,8 @@ rule, the prompt the rare exception.
 **To build on the server before the first release**, because an app already
 installed cannot be fixed from here:
 
-1. A CI check that fails on a breaking change. Today's snapshot test only shows
-   *that* the contract changed.
+1. Done (#156): a CI check that fails on a breaking change
+   ([api-guidelines.md](api-guidelines.md#8-do-not-break-installed-apps)).
 2. A way for the app to ask the server for its version and what it supports.
 3. A CI run of the app against an older server release, not only the current one.
 

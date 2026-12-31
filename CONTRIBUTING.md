@@ -41,6 +41,8 @@ CI enforces these gates on every PR, and all must pass before merge:
 - `cargo test --all`
 - `cargo deny check` — dependency license + advisory policy (`deny.toml`);
   the advisories are also checked weekly on `main`
+- `just api-compat` — `/v1` may only grow; see
+  [docs/api-guidelines.md](docs/api-guidelines.md#8-do-not-break-installed-apps);
 - `cargo sqlx prepare --check` — the committed `.sqlx/` offline cache is in sync
 - the Docker image builds
 
