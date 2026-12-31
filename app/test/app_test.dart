@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lied_app/src/app.dart';
 import 'package:lied_app/src/device/device.dart';
 import 'package:lied_app/src/device/memory_device.dart';
+import 'package:lied_app/src/finding/number_pad.dart';
 import 'package:lied_app/src/library/library_controller.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -79,7 +80,7 @@ void main() {
     await start(tester);
     await connect(tester, 'lied.example', lied.accountPassword);
     expect(find.text('Marschbuch'), findsOneWidget);
-    expect(find.textContaining('1 piece'), findsOneWidget);
+    expect(find.byType(NumberPad), findsOneWidget);
     expect(find.textContaining('Last updated'), findsOneWidget);
 
     final login = await device.login.read();

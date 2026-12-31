@@ -16,6 +16,8 @@ class FakePart {
     int? item,
     this.position,
     this.type = 'standing',
+    this.band = 1,
+    this.title,
     String? label,
   }) : voice = voice ?? number,
        item = item ?? number,
@@ -30,6 +32,8 @@ class FakePart {
   /// Where it is not simply the next one.
   final int? position;
   final String type;
+  final int band;
+  final String? title;
   final int collection;
   String label;
 
@@ -159,7 +163,11 @@ class FakeLied {
 
   Map<String, dynamic> _part(FakePart part) => {
     'id': id(1000 + part.number),
-    'organization': {'id': id(1), 'name': 'Musikverein', 'slug': 'mv'},
+    'organization': {
+      'id': id(part.band),
+      'name': part.band == 1 ? 'Musikverein' : 'Bigband',
+      'slug': 'mv',
+    },
     'collection': {
       'id': id(part.collection),
       'name': part.collection == 1 ? 'Marschbuch' : 'Konzert',
@@ -170,7 +178,10 @@ class FakeLied {
       'position': part.position ?? parts.indexOf(part) + 1,
       'label': part.label,
     },
-    'arrangement': {'id': id(3000 + part.item), 'title': 'Marsch ${part.item}'},
+    'arrangement': {
+      'id': id(3000 + part.item),
+      'title': part.title ?? 'Marsch ${part.item}',
+    },
     'voice': {
       'id': id(part.voice),
       'name': 'Stimme ${part.voice}',

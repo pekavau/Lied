@@ -93,5 +93,34 @@
         "type": "int"
       }
     }
-  }
+  },
+  "byNumber": "Number",
+  "@byNumber": {
+    "description": "Button from the list to the number pad."
+  },
+  "byTitle": "List",
+  "@byTitle": {
+    "description": "Button from the number pad to the list of all pieces."
+  },
+  "typeNumber": "Which number?",
+  "openPiece": "Open {label}  {title}",
+  "@openPiece": {
+    "description": "Button of the number pad.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "noSuchNumber": "No part for you, or no such number",
+  "@noSuchNumber": {
+    "description": "The app cannot tell the two apart."
+  },
+  "clear": "Clear",
+  "deleteDigit": "Delete the last digit",
+  "searchTitle": "Title",
+  "nothingFound": "Nothing found"
 }

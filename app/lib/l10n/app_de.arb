@@ -30,5 +30,14 @@
   "pdfBroken": "Dieses PDF lässt sich nicht anzeigen",
   "noPartForYou": "Keine Stimme für dich",
   "otherPart": "Zur anderen Stimme wechseln",
-  "pageOf": "{title}, Seite {page}"
+  "pageOf": "{title}, Seite {page}",
+  "byNumber": "Nummer",
+  "byTitle": "Liste",
+  "typeNumber": "Welche Nummer?",
+  "openPiece": "{label}  {title} öffnen",
+  "noSuchNumber": "Keine Stimme für dich, oder keine solche Nummer",
+  "clear": "Löschen",
+  "deleteDigit": "Letzte Ziffer löschen",
+  "searchTitle": "Titel",
+  "nothingFound": "Nichts gefunden"
 }

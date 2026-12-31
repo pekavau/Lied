@@ -2,8 +2,8 @@
 
 The app a musician plays from: on a phone at the march, on a tablet at the
 stand. This is a **draft** (December 2026) from one real-world try with other
-people's apps and a small trial of our own. So far the app logs in, syncs
-and shows the music; finding a piece by its number is still missing. The
+people's apps and a small trial of our own. So far the app logs in, syncs,
+shows the music and finds a piece by its number. The
 server's design is in [design.md](design.md).
 
 Each statement is one of three:
@@ -196,17 +196,20 @@ an archivist does not open the archive. The app
 
 ### Display
 
-**Proposed**, and built that way (#160) except for the images. Until there is a
-number pad, the tap in the middle leads back to the collections. Not yet tried on
-a tablet.
+**Proposed**, and built that way (#160) except for the images. Not yet tried on a
+tablet.
 
 - One page fills the screen, in either orientation: a landscape march on a phone,
   a portrait A4 page on a tablet. No toolbar while playing; everything else is
   behind a tap in the middle, see *Finding a piece*.
 - Swipe left and right turns. The last page of a piece leads to the first of the
-  next; number and title appear briefly on entering another piece.
+  next; the title appears briefly on entering another piece.
+- **The piece's number is always there** (#167), top right, white on black so that
+  nobody takes it for a number printed on the sheet. It is large where there is
+  room beside or above the page, and small in the margin of the paper where the
+  page fills the screen. It belongs to the page and moves with it.
 - With more than one collection on the device, the collection's name stands in
-  front of the number, and with more than one band the band's name too. The app
+  front of the title, and with more than one band the band's name too. The app
   can tell by itself, so there is no setting. To be tried out.
 - **No zoom** (**decided**, for now). Nobody can move a page around while playing;
   zoom would only help together with an app that listens and moves the page, which
@@ -230,8 +233,7 @@ a tablet.
 - The neighbouring pages are rendered ahead, so that turning is instant: three in
   each direction. On a Fairphone 4, 43 fast swipes through a march book showed no
   empty page.
-- The app **reopens at the page that was open last**, and each collection where
-  it was left.
+- The app **reopens at the page that was open last**, if music was open.
 - **Images** (after the first version): shown directly as a page, without
   converting them to PDF. Drawing a picture is the easier part of a display app,
   and the stored file stays what was scanned. Several photos of one part must
@@ -241,7 +243,7 @@ a tablet.
 
 ### Finding a piece
 
-**Proposed**
+**Proposed**, and built that way (#161). Not yet tried on the march.
 
 - A tap in the middle of the page opens a **number pad** with large keys. The same
   screen leads to the list, the other collections and the time of the last sync.
@@ -250,7 +252,29 @@ a tablet.
 - A number that is not on the device says "No part for you, or no such number":
   the app cannot tell the two apart.
 - No letter keys. If there is a `12a`, typing `12` offers `12` and `12a`.
-- The list of all pieces is one tap away, with a search by title.
+- The list of all pieces is one tap away, with a search by title through all
+  collections, umlauts or not. The other collections are in the same list.
+- Going back leads to the page that was open.
+- Choosing a program opens its first piece, choosing any other collection the
+  number pad. With one collection only, the app starts there: on the number pad,
+  or on the list of a program.
+
+### Colours
+
+**Decided:** Lied's own colour, and that both the band and the musician can choose
+another one (#168, not yet built). The rest is **proposed**, and built that way.
+
+- **The music is black on white**, whatever the device is set to: that is how it
+  is printed and reads best in sunlight. The piece's number has the same strength.
+- **Everything around it follows the device's light or dark setting.**
+- **Lied's colour is a muted pinkish purple**, lighter in the dark, for what can be
+  tapped. The accent colour some devices have is not used, so that the app
+  looks the same when one player explains it to another.
+- **The band can choose another colour for everyone, and each musician another
+  one on their device.** The musician's choice comes before the
+  band's, the band's before Lied's. Light or dark is the musician's alone.
+- **No meaning by colour alone.** Not everyone can tell red from green, and the
+  sun washes colours out: there is always a word or a sign as well.
 
 ### Markings
 
