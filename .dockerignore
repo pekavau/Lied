@@ -2,5 +2,6 @@ target
 .git
 .data
 backup
+app
 .env
 *.md

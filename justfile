@@ -15,6 +15,30 @@ lint:
 test:
     cargo test --all
 
+# The reader app in app/: format, analyze, test and licences, like `check` for
+# the server. Needs the Flutter version pinned in app/pubspec.yaml.
+app-check:
+    cd app && flutter pub get --enforce-lockfile
+    cd app && dart format --output=none --set-exit-if-changed .
+    cd app && flutter analyze --fatal-infos
+    cd app && flutter test
+    cd app && ./tool/check_licenses.sh
+
+app-fmt:
+    cd app && dart format .
+
+# Run the app on the connected device, with hot reload.
+app-run:
+    cd app && flutter run
+
+# Android package for phones and tablets: app/build/app/outputs/flutter-apk/.
+app-build:
+    cd app && flutter build apk --release --target-platform android-arm64
+
+# Web version, with everything it needs served by ourselves: app/build/web/.
+app-build-web:
+    cd app && flutter build web --release --no-web-resources-cdn
+
 # Regenerate docs/openapi.json, the committed snapshot of the /v1 contract
 # (issue #75). Run it whenever a change alters the API; CI fails otherwise.
 openapi:

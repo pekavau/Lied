@@ -1,0 +1,92 @@
+name: App
+
+# The reader app in app/ (docs/app-design.md). Apart from ci.yml, so that a
+# change to the server alone builds no app and the other way round nothing here
+# is waited for. docs/openapi.json is included because it is the contract the
+# app is written against, deny.toml because it holds the licence allowlist.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - app/**
+      - docs/openapi.json
+      - deny.toml
+      - .github/workflows/app.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  check:
+    name: app format, analyze, test, licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: app/pubspec.yaml
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: flutter analyze --fatal-infos
+      - run: flutter test
+      - run: ./tool/check_licenses.sh
+
+  android:
+    name: app android build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: app/pubspec.yaml
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build apk --release --target-platform android-arm64
+
+  web:
+    name: app web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Not released yet. Built so that no package slips in that has no web
+    # version, which archivists are to work with later.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: app/pubspec.yaml
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build web --release --no-web-resources-cdn
+
+  ios:
+    name: app ios build
+    runs-on: macos-latest
+    timeout-minutes: 40
+    # iOS is a theoretical version: unsigned, on no device, never released. This
+    # shows when something would rule it out.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: app/pubspec.yaml
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build ios --release --no-codesign

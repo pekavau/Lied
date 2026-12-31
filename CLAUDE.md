@@ -16,6 +16,7 @@ Read the part of the design your change touches before you start:
 | who may do what | *Auth & access* and the *Permission matrix* |
 | WebDAV | *WebDAV layout* |
 | a limit, config, secrets, audit | *Non-functional posture* |
+| the reader app (`app/`) | [`docs/app-design.md`](docs/app-design.md), and *The reader app* below |
 | scope ("should we build X?") | *Phase cuts* and *Out of scope* |
 
 Features marked *(not yet built)* or *(console only)* there are designed but
@@ -32,11 +33,24 @@ Designed to give agentic loops fast, mechanical self-verification, while not add
 - `cargo deny check` — license + security policy on dependencies; the advisories part also runs weekly on `main` (`.github/workflows/advisories.yml`), since new advisories appear without a push
 - `cargo sqlx prepare --check` — verifies `.sqlx/` cache matches the queries in code
 - Docker image builds successfully (with `SQLX_OFFLINE=true`)
+- When `app/`, `docs/openapi.json` or `deny.toml` changes (`.github/workflows/app.yml`): the app's format, analysis, tests and licences, and its Android, web and (unsigned) iOS builds
 
 ### Local verification
 - **`just`** is the build tool; `justfile` lives at the repo root.
 - **`just check`** runs fmt + clippy + test — the canonical command an autonomous loop runs to verify its work.
 - Other targets: `just fmt`, `just lint`, `just test`, `just openapi` (regenerates `docs/openapi.json`, the committed `/v1` contract), `just migrate`, `just prepare` (refreshes `.sqlx/` after SQL changes), `just dev` (`docker compose up` + `cargo watch`), `just build` (release binary), `just image` (docker image build), `just backup` (runs `pg_dump` + `mc mirror` against the docker-compose volumes).
+
+### The reader app (`app/`)
+
+A Flutter project with a version number of its own (`app/pubspec.yaml`). Its design is [`docs/app-design.md`](docs/app-design.md); the rest of this file is about the server unless it says otherwise, while workflow, commits and definition of done apply to both.
+
+- **`just app-check`** is its `just check`: format, analysis (infos are errors), tests, licences. Also `just app-run`, `just app-build` (Android), `just app-build-web`, `just app-fmt`.
+- **Flutter is pinned** in `app/pubspec.yaml` (`environment.flutter`); any other version refuses to work. Bump it like the Rust toolchain, in a PR of its own.
+- **No text in the code.** Texts live in `app/lib/l10n/app_<language>.arb`, always in every language; English is the fallback. Pinned by `test/conventions_test.dart`.
+- **Storage and login only through `Device`** (`app/lib/src/device/`), because a browser has neither a file system nor a key store. Platform code stays behind it.
+- **The web version loads nothing from other servers**, Google included; the policy in `app/web/index.html` enforces it.
+- **Licences** follow the allowlist in `deny.toml` (`app/tool/check_licenses.sh`), transitive and dev packages included.
+- **No sheet music in the repository**, except pieces that are free to share; `*.pdf` is ignored under `app/`.
 
 ### Toolchain pinning
 - **`rust-toolchain.toml`** at the repo root pins the Rust version explicitly. Example:

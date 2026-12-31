@@ -2,7 +2,7 @@
 
 The app a musician plays from: on a phone at the march, on a tablet at the
 stand. This is a **draft** (December 2026) from one real-world try with other
-people's apps and a small trial of our own; the app itself is not built. The
+people's apps and a small trial of our own. So far there is only an empty app. The
 server's design is in [design.md](design.md).
 
 Each statement is one of three:
@@ -455,7 +455,7 @@ installed cannot be fixed from here:
 - **Decided:** the app lives in this repository. Server and app changes that
   belong together go into one PR, and the contract exists once. It can still be
   split off later with its history.
-- **Proposed:** a folder `app/`, its own version number and releases, and CI
+- **Decided** (#158): a folder `app/`, its own version number and releases, and CI
   jobs that run only when the app or the contract changes.
 - The danger of a shared repository is to assume that both sides are equally
   new. They will not be; see *Versions*.
@@ -506,8 +506,8 @@ Things to know:
 
 - **iOS** builds need Xcode on macOS, and there is no Mac. GitHub's standard macOS
   runners are [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions),
-  so CI can at least build the iOS version and show when something breaks it
-  (**proposed**). Finding a fault that only occurs on an iPad would still need a
+  so CI builds the iOS version, unsigned, and shows when something breaks it
+  (#158). Finding a fault that only occurs on an iPad would still need a
   Mac and an iPad.
 - **Releasing on iOS** needs Apple's developer program,
   [99 USD a year](https://developer.apple.com/help/account/membership/fee-waivers/).
@@ -517,8 +517,8 @@ Things to know:
   developers not registered with Google were announced to be blocked in phases
   [from September 2026](https://f-droid.org/en/2026/02/24/open-letter-opposing-developer-verification.html).
   The current state has to be checked before choosing how to distribute the app.
-- Dependencies follow the licence rules in [CLAUDE.md](../CLAUDE.md); a
-  counterpart to `cargo deny` is needed for the app.
+- Dependencies follow the licence rules in [CLAUDE.md](../CLAUDE.md), checked in
+  CI against the same allowlist as the server's.
 
 ## Open questions
 
@@ -529,7 +529,8 @@ Things to know:
    several bands on one server. Are several servers needed?
 4. **How players get the app:** Play Store, F-Droid or a download from the
    band's own Lied?
-5. **Name** of the app.
+5. **Name** of the app, and with it the application id, which can never change
+   once the app is released. Provisional: `io.github.pekavau.lied_app`.
 6. **Other parts:** is "all parts of the pieces they play" a level archivists
    agree to? If their concern is any part reaching someone it was not assigned
    to, only assigning in advance is left.
